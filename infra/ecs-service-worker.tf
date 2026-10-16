@@ -28,9 +28,12 @@ module "ecs_service_worker" {
       type         = "custom_cloudwatch"
       target_value = 5
       customized_metric = {
-        metric_name = "QueueDepth"
-        namespace   = "Conflow/Worker"
+        metric_name = "ApproximateNumberOfMessagesVisible"
+        namespace   = "AWS/SQS"
         statistic   = "Average"
+        dimensions = {
+          QueueName = var.queue_name
+        }
       }
     },
   ]
@@ -44,6 +47,9 @@ module "ecs_service_worker" {
   }
 
   environment = merge(var.app_environment, {
+    JOB_BACKEND   = "sqs"
+    SQS_QUEUE_URL = module.sqs.queue_url
+
     DB_HOST = module.rds_proxy.endpoint
     DB_PORT = tostring(module.rds_postgres.port)
     DB_NAME = module.rds_postgres.database_name
@@ -61,5 +67,5 @@ module "ecs_service_worker" {
     S3_PUBLIC_READ      = "false"
   })
 
-  task_role_policy_json = data.aws_iam_policy_document.cards_bucket_access.json
+  task_role_policy_json = data.aws_iam_policy_document.worker_task_role.json
 }

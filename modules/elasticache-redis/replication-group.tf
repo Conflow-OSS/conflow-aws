@@ -1,6 +1,6 @@
 resource "aws_elasticache_replication_group" "this" {
   replication_group_id = var.name
-  description          = "Conflow BullMQ queue (${var.name})"
+  description          = "Conflow job progress/completion pub/sub (${var.name})"
 
   engine         = "valkey"
   engine_version = var.engine_version

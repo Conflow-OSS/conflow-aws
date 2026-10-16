@@ -39,6 +39,9 @@ locals {
     "export REDIS_URL=\"rediss://:$REDIS_AUTH_TOKEN@$REDIS_HOST:$REDIS_PORT\"",
   ])
 
-  api_command    = ["sh", "-c", "${local.entrypoint_prelude} && exec node dist/api/server.js"]
-  worker_command = ["sh", "-c", "${local.entrypoint_prelude} && exec node dist/worker/index.js"]
+  api_command = ["sh", "-c", "${local.entrypoint_prelude} && exec node dist/api/server.js"]
+  # index-sqs.js, not index.js — this deployment commits to the SQS +
+  # Valkey pub/sub backend only (JOB_BACKEND=sqs, set on the services
+  # below), not both queue backends side by side. See aws-architecture.md.
+  worker_command = ["sh", "-c", "${local.entrypoint_prelude} && exec node dist/worker/index-sqs.js"]
 }

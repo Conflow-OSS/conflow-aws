@@ -64,6 +64,9 @@ module "ecs_service_api" {
     # unreachable from the Service Connect proxy inside its own task.
     API_HOST = "0.0.0.0"
 
+    JOB_BACKEND   = "sqs"
+    SQS_QUEUE_URL = module.sqs.queue_url
+
     # The proxy's endpoint, not the instance's own — see modules/rds-proxy.
     DB_HOST = module.rds_proxy.endpoint
     DB_PORT = tostring(module.rds_postgres.port)
@@ -87,5 +90,5 @@ module "ecs_service_api" {
     S3_PUBLIC_READ      = "false" # the bucket is private behind CloudFront OAC — a public policy attempt would just fail
   })
 
-  task_role_policy_json = data.aws_iam_policy_document.cards_bucket_access.json
+  task_role_policy_json = data.aws_iam_policy_document.api_task_role.json
 }

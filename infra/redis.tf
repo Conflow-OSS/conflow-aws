@@ -8,7 +8,6 @@ module "redis" {
   allowed_security_group_ids = [
     module.ecs_service_api.security_group_id,
     module.ecs_service_worker.security_group_id,
-    module.queue_depth_lambda.security_group_id,
   ]
 
   node_type = var.redis_node_type
