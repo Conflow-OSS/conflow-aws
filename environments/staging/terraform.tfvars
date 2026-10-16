@@ -8,8 +8,12 @@ vpc_cidr = "10.0.0.0/16"
 domain_name        = "staging.conflow.onukwilip.me" # REPLACE with the real staging subdomain
 cloudflare_zone_id = "REPLACE_WITH_CLOUDFLARE_ZONE_ID"
 
-server_image    = "ghcr.io/conflow-oss/conflow/server:1"    # REPLACE with the tag actually being deployed
-webserver_image = "ghcr.io/conflow-oss/conflow/webserver:1" # REPLACE with the tag actually being deployed
+# Pulled through ECR's pull-through cache (infra/ecr.tf), not directly from
+# GHCR — REPLACE <ACCOUNT_ID> with the real account id and the tag with
+# whatever's actually being deployed. Format:
+# <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/ghcr/<upstream GHCR path>
+server_image    = "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/ghcr/conflow-oss/conflow/server:1"
+webserver_image = "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/ghcr/conflow-oss/conflow/webserver:1"
 
 bff_min_count = 1
 bff_max_count = 2

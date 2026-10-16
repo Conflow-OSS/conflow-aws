@@ -31,14 +31,18 @@ variable "cloudflare_zone_id" {
 }
 
 # --- Container images ------------------------------------------------------
+# Both images are pulled through modules/ecr's pull-through cache rule
+# rather than directly from GHCR — see infra/ecr.tf. Their value is the
+# ECR-cached path, not the raw ghcr.io one: e.g.
+# "<account_id>.dkr.ecr.<region>.amazonaws.com/ghcr/conflow-oss/conflow/server:1".
 
 variable "server_image" {
-  description = "Shared by the API and worker — same image, different command. e.g. \"ghcr.io/conflow-oss/conflow/server:1\"."
+  description = "Shared by the API and worker — same image, different command."
   type        = string
 }
 
 variable "webserver_image" {
-  description = "The BFF's own image, e.g. \"ghcr.io/conflow-oss/conflow/webserver:1\"."
+  description = "The BFF's own image."
   type        = string
 }
 
@@ -221,5 +225,22 @@ variable "redis_auth_token" {
 
 variable "external_credentials_version" {
   description = "Bump to rotate any of voyage_api_key/imejis_api_key/vertex_service_account_key/redis_auth_token."
+  type        = number
+}
+
+variable "github_username" {
+  description = "GitHub username whose PAT is below — used only to authenticate ECR's pull-through cache rule against GHCR (see infra/ecr.tf), nothing else."
+  type        = string
+}
+
+variable "github_pat" {
+  description = "GitHub Personal Access Token (read:packages scope) — lets ECR's pull-through cache rule fetch Conflow's GHCR images without hitting GHCR's anonymous-pull rate limit. GHCR requires authentication for pull-through caching even for public images, unlike ECR Public/Quay/the Kubernetes registry — confirmed against AWS's own docs. Written straight into Secrets Manager via a write-only argument."
+  type        = string
+  ephemeral   = true
+  sensitive   = true
+}
+
+variable "github_pat_version" {
+  description = "Bump to rotate github_pat or github_username."
   type        = number
 }

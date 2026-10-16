@@ -58,4 +58,8 @@ module "infra" {
   redis_auth_token           = var.redis_auth_token
 
   external_credentials_version = var.external_credentials_version
+
+  github_username    = var.github_username
+  github_pat         = var.github_pat
+  github_pat_version = var.github_pat_version
 }

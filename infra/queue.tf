@@ -25,6 +25,7 @@ data "aws_iam_policy_document" "api_task_role" {
   source_policy_documents = [
     data.aws_iam_policy_document.cards_bucket_access.json,
     data.aws_iam_policy_document.api_queue_access.json,
+    data.aws_iam_policy_document.ecr_pull_through_cache.json,
   ]
 }
 
@@ -32,5 +33,6 @@ data "aws_iam_policy_document" "worker_task_role" {
   source_policy_documents = [
     data.aws_iam_policy_document.cards_bucket_access.json,
     data.aws_iam_policy_document.worker_queue_access.json,
+    data.aws_iam_policy_document.ecr_pull_through_cache.json,
   ]
 }

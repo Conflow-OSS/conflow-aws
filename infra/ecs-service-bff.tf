@@ -47,4 +47,6 @@ module "ecs_service_bff" {
     PORT        = tostring(var.bff_container_port)
     BACKEND_URL = "http://${module.ecs_service_api.service_name}:${var.api_container_port}"
   }
+
+  task_role_policy_json = data.aws_iam_policy_document.ecr_pull_through_cache.json
 }

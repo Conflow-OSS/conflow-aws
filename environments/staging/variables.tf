@@ -188,3 +188,17 @@ variable "redis_auth_token" {
 variable "external_credentials_version" {
   type = number
 }
+
+variable "github_username" {
+  type = string
+}
+
+variable "github_pat" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+
+variable "github_pat_version" {
+  type = number
+}
