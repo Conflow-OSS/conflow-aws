@@ -57,15 +57,33 @@ variable "memory" {
   default     = 512
 }
 
-variable "capacity_provider" {
-  description = "FARGATE for the BFF/API, FARGATE_SPOT for the worker — see aws-architecture.md."
-  type        = string
-  default     = "FARGATE"
+variable "capacity_provider_strategy" {
+  description = <<-EOT
+    Fargate capacity provider mix. Defaults to 100% on-demand FARGATE — the
+    worker overrides this with an on-demand base plus FARGATE_SPOT weight,
+    since Fargate does not automatically replace unavailable Spot capacity
+    with on-demand; a strategy with base = 0 everywhere has no guaranteed
+    floor. See aws-architecture.md.
+  EOT
+  type = list(object({
+    capacity_provider = string
+    base              = number
+    weight            = number
+  }))
+  default = [
+    { capacity_provider = "FARGATE", base = 1, weight = 1 }
+  ]
 
   validation {
-    condition     = contains(["FARGATE", "FARGATE_SPOT"], var.capacity_provider)
-    error_message = "capacity_provider must be \"FARGATE\" or \"FARGATE_SPOT\"."
+    condition     = alltrue([for s in var.capacity_provider_strategy : contains(["FARGATE", "FARGATE_SPOT"], s.capacity_provider)])
+    error_message = "Each capacity_provider_strategy entry's capacity_provider must be \"FARGATE\" or \"FARGATE_SPOT\"."
   }
+}
+
+variable "stop_timeout" {
+  description = "Seconds ECS waits after SIGTERM before SIGKILL. Null uses Fargate's own platform default (30s). Set explicitly for a service whose shutdown handling needs a deliberate, documented minimum instead of an implicit platform default — see the worker's SHUTDOWN_GRACE_MS."
+  type        = number
+  default     = null
 }
 
 variable "min_count" {

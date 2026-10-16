@@ -41,8 +41,10 @@ resource "aws_ecs_task_definition" "this" {
         }
       },
       # Only present in the JSON at all when set — an explicit `null`
-      # command in a container definition is not the same as omitting it.
-      var.command != null ? { command = var.command } : {}
+      # command/stopTimeout in a container definition is not the same as
+      # omitting it.
+      var.command != null ? { command = var.command } : {},
+      var.stop_timeout != null ? { stopTimeout = var.stop_timeout } : {}
     )
   ])
 }

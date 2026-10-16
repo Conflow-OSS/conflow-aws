@@ -6,9 +6,21 @@ module "ecs_service_worker" {
   vpc_id       = module.network.vpc_id
   subnet_ids   = module.network.private_subnet_ids
 
-  image             = var.server_image
-  command           = local.worker_command
-  capacity_provider = "FARGATE_SPOT" # safe only because the job handler is idempotent/resumable — see aws-architecture.md
+  image   = var.server_image
+  command = local.worker_command
+  # Fargate does not replace unavailable Spot capacity with on-demand on
+  # its own, so base = 1 on FARGATE guarantees at least one task stays up
+  # even during a Spot capacity crunch; the remaining weight is Spot,
+  # safe because the job handler is idempotent/resumable — see
+  # aws-architecture.md.
+  capacity_provider_strategy = [
+    { capacity_provider = "FARGATE", base = 1, weight = 1 },
+    { capacity_provider = "FARGATE_SPOT", base = 0, weight = 4 },
+  ]
+  # Fargate's own platform default (30s) is already comfortably above the
+  # worker's own SHUTDOWN_GRACE_MS (10s) — set explicitly so that's a
+  # deliberate fact, not an implicit one.
+  stop_timeout = 30
   # Not actually listened on (the worker runs no HTTP server) — ecs-service
   # requires some value, and this is harmless since nothing is ever
   # allowed to reach it (ingress_security_group_ids stays empty below).
