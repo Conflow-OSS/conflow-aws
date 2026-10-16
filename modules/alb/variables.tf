@@ -53,6 +53,22 @@ variable "target_groups" {
   }))
 }
 
+variable "required_header" {
+  description = <<-EOT
+    When set, every listener only forwards requests carrying this exact
+    header name/value — anything else gets a flat 403. Proves a request
+    actually came through this deployment's own CloudFront distribution,
+    not just "some" distribution matching allowed_prefix_list_ids's
+    managed prefix list. See modules/cdn's matching custom_header on the
+    ALB origin.
+  EOT
+  type = object({
+    name  = string
+    value = string
+  })
+  default = null
+}
+
 variable "listeners" {
   description = "One entry per listener. protocol = \"HTTPS\" requires certificate_arn."
   type = list(object({

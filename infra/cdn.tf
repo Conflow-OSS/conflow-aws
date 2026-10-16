@@ -9,6 +9,8 @@ module "cdn" {
   certificate_arn = module.dns.certificate_arn
   alb_dns_name    = module.alb.dns_name
 
+  alb_required_header = local.alb_required_header
+
   bucket_regional_domain_name = module.cards_bucket.bucket_regional_domain_name
 
   waf_rate_limit = var.waf_rate_limit

@@ -32,6 +32,11 @@ resource "aws_cloudfront_distribution" "this" {
       origin_protocol_policy = "http-only"
       origin_ssl_protocols   = ["TLSv1.2"]
     }
+
+    custom_header {
+      name  = var.alb_required_header.name
+      value = var.alb_required_header.value
+    }
   }
 
   # /cards/* behavior: the private S3 bucket, reached only via this OAC —

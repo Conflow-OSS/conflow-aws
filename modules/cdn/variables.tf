@@ -17,6 +17,14 @@ variable "alb_dns_name" {
   type        = string
 }
 
+variable "alb_required_header" {
+  description = "Injected as a custom header on every request this distribution forwards to the ALB origin — must match modules/alb's required_header exactly. Proves to the ALB that a request came through THIS distribution, not just any CloudFront distribution matching the managed prefix list it also allows."
+  type = object({
+    name  = string
+    value = string
+  })
+}
+
 variable "bucket_regional_domain_name" {
   description = "The cards bucket's regional domain name — the /cards/* behavior's origin, reached via Origin Access Control."
   type        = string

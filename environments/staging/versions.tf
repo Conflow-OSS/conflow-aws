@@ -13,5 +13,9 @@ terraform {
       source  = "cloudflare/cloudflare"
       version = "= 5.27.0"
     }
+    random = {
+      source  = "hashicorp/random"
+      version = "= 3.8.1"
+    }
   }
 }
