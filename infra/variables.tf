@@ -117,24 +117,24 @@ variable "worker_memory" {
   default = 1024
 }
 
-# --- Aurora ----------------------------------------------------------------
+# --- RDS Postgres + RDS Proxy ------------------------------------------
 
-variable "aurora_min_capacity" {
-  type    = number
-  default = 0
+variable "rds_instance_class" {
+  type    = string
+  default = "db.t4g.micro"
 }
 
-variable "aurora_max_capacity" {
+variable "rds_allocated_storage" {
   type    = number
-  default = 1
+  default = 20
 }
 
-variable "aurora_deletion_protection" {
+variable "rds_deletion_protection" {
   type    = bool
   default = true
 }
 
-variable "aurora_skip_final_snapshot" {
+variable "rds_skip_final_snapshot" {
   type    = bool
   default = false
 }
@@ -212,7 +212,14 @@ variable "vertex_service_account_key" {
   sensitive   = true
 }
 
+variable "redis_auth_token" {
+  description = "Redis AUTH password. Written into ElastiCache itself via a write-only argument (see modules/elasticache-redis), and also included in the external-api-credentials secret blob below so the app can read it at runtime and assemble its own REDIS_URL — see infra/locals.tf's entrypoint_prelude."
+  type        = string
+  ephemeral   = true
+  sensitive   = true
+}
+
 variable "external_credentials_version" {
-  description = "Bump to rotate any of voyage_api_key/imejis_api_key/vertex_service_account_key."
+  description = "Bump to rotate any of voyage_api_key/imejis_api_key/vertex_service_account_key/redis_auth_token."
   type        = number
 }

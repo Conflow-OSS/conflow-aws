@@ -1,9 +1,9 @@
 resource "aws_security_group" "this" {
-  name_prefix = "${var.name}-aurora-"
-  description = "Aurora Postgres for ${var.name}"
+  name_prefix = "${var.name}-postgres-"
+  description = "RDS Postgres for ${var.name}"
   vpc_id      = var.vpc_id
 
-  tags = { Name = "${var.name}-aurora" }
+  tags = { Name = "${var.name}-postgres" }
 
   lifecycle {
     create_before_destroy = true

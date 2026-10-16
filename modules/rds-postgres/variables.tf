@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Cluster identifier, e.g. \"conflow-staging\"."
+  description = "Instance identifier, e.g. \"conflow-staging\"."
   type        = string
 }
 
@@ -13,34 +13,29 @@ variable "subnet_ids" {
 }
 
 variable "allowed_security_group_ids" {
-  description = "Security groups allowed to reach Postgres on 5432 (the API's and worker's task SGs)."
+  description = "Security groups allowed to reach Postgres on 5432 — RDS Proxy's own security group, not the API's/worker's directly (they talk to the proxy, not the instance). See modules/rds-proxy."
   type        = list(string)
 }
 
-variable "min_capacity" {
-  description = <<-EOT
-    Aurora Serverless v2 floor, in ACUs. 0 = true scale-to-zero. Needs
-    engine_version 13.15+/14.12+/15.7+/16.3+ (confirmed via AWS's Nov 2024
-    announcement) — the default engine_version below already clears that
-    by a wide margin. See IaC.md's PostgreSQL section.
-  EOT
-  type        = number
-  default     = 0
+variable "instance_class" {
+  description = "Provisioned instance size, e.g. \"db.t4g.micro\". No scale-to-zero on plain RDS — see aws-architecture.md for why Aurora Serverless v2's deciding advantage went away once RDS Proxy entered the picture."
+  type        = string
+  default     = "db.t4g.micro"
 }
 
-variable "max_capacity" {
-  description = "Aurora Serverless v2 ceiling, in ACUs. Deliberately tight for now — see aws-architecture.md's pending decisions."
+variable "allocated_storage" {
+  description = "gp3 storage, in GiB."
   type        = number
-  default     = 1
+  default     = 20
 }
 
 variable "engine_version" {
-  description = "Aurora PostgreSQL engine version. 18.4 confirmed as Aurora's latest supported PostgreSQL version as of 2026-08-24 — verify no newer minor exists before applying if this plan sits unused for a while."
+  description = "RDS PostgreSQL engine version. 18.4 confirmed as RDS's latest supported PostgreSQL minor as of 2026-10 — pgvector 0.8.1 is supported from 18.1 onward. Verify no newer minor exists before applying if this plan sits unused for a while."
   type        = string
   default     = "18.4"
 }
 
-variable "master_username" {
+variable "username" {
   type    = string
   default = "conflow"
 }

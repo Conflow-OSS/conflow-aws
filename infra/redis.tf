@@ -12,4 +12,7 @@ module "redis" {
   ]
 
   node_type = var.redis_node_type
+
+  auth_token_wo         = var.redis_auth_token
+  auth_token_wo_version = var.external_credentials_version
 }

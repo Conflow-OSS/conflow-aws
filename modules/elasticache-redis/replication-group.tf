@@ -23,4 +23,7 @@ resource "aws_elasticache_replication_group" "this" {
   # cluster from unencrypted to encrypted without downtime.
   transit_encryption_enabled = true
   transit_encryption_mode    = "required"
+
+  auth_token_wo         = var.auth_token_wo
+  auth_token_wo_version = var.auth_token_wo_version
 }

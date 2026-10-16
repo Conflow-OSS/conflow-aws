@@ -38,3 +38,15 @@ variable "engine_version" {
   type        = string
   default     = "8.2"
 }
+
+variable "auth_token_wo" {
+  description = "Redis AUTH password, written straight into ElastiCache via a write-only argument — never stored in state. See infra/secrets.tf's redis_auth_token."
+  type        = string
+  ephemeral   = true
+  sensitive   = true
+}
+
+variable "auth_token_wo_version" {
+  description = "Bump to rotate auth_token_wo — OpenTofu has nothing stored to diff against, so this is what actually signals a change. Mirrors infra/variables.tf's external_credentials_version."
+  type        = number
+}

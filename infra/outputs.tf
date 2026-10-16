@@ -10,8 +10,8 @@ output "app_url" {
   value = "https://${var.domain_name}"
 }
 
-output "aurora_cluster_endpoint" {
-  value = module.aurora.cluster_endpoint
+output "rds_proxy_endpoint" {
+  value = module.rds_proxy.endpoint
 }
 
 output "redis_primary_endpoint" {

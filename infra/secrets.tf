@@ -25,6 +25,7 @@ resource "aws_secretsmanager_secret_version" "external_api_credentials" {
     VOYAGE_API_KEY             = var.voyage_api_key
     IMEJIS_API_KEY             = var.imejis_api_key
     VERTEX_SERVICE_ACCOUNT_KEY = var.vertex_service_account_key
+    REDIS_AUTH_TOKEN           = var.redis_auth_token
   })
   secret_string_wo_version = var.external_credentials_version
 }

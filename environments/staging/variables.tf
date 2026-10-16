@@ -103,22 +103,22 @@ variable "worker_memory" {
   default = 1024
 }
 
-variable "aurora_min_capacity" {
-  type    = number
-  default = 0
+variable "rds_instance_class" {
+  type    = string
+  default = "db.t4g.micro"
 }
 
-variable "aurora_max_capacity" {
+variable "rds_allocated_storage" {
   type    = number
-  default = 1
+  default = 20
 }
 
-variable "aurora_deletion_protection" {
+variable "rds_deletion_protection" {
   type    = bool
   default = true
 }
 
-variable "aurora_skip_final_snapshot" {
+variable "rds_skip_final_snapshot" {
   type    = bool
   default = false
 }
@@ -174,6 +174,12 @@ variable "imejis_api_key" {
 }
 
 variable "vertex_service_account_key" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+
+variable "redis_auth_token" {
   type      = string
   ephemeral = true
   sensitive = true

@@ -36,21 +36,23 @@ module "ecs_service_worker" {
   ]
 
   secrets = {
-    DB_PASSWORD                = "${module.aurora.master_user_secret_arn}:password::"
+    DB_PASSWORD                = "${module.rds_postgres.master_user_secret_arn}:password::"
     VOYAGE_API_KEY             = "${aws_secretsmanager_secret.external_api_credentials.arn}:VOYAGE_API_KEY::"
     IMEJIS_API_KEY             = "${aws_secretsmanager_secret.external_api_credentials.arn}:IMEJIS_API_KEY::"
     VERTEX_SERVICE_ACCOUNT_KEY = "${aws_secretsmanager_secret.external_api_credentials.arn}:VERTEX_SERVICE_ACCOUNT_KEY::"
+    REDIS_AUTH_TOKEN           = "${aws_secretsmanager_secret.external_api_credentials.arn}:REDIS_AUTH_TOKEN::"
   }
 
   environment = merge(var.app_environment, {
-    DB_HOST = module.aurora.cluster_endpoint
-    DB_PORT = tostring(module.aurora.port)
-    DB_NAME = module.aurora.database_name
+    DB_HOST = module.rds_proxy.endpoint
+    DB_PORT = tostring(module.rds_postgres.port)
+    DB_NAME = module.rds_postgres.database_name
     DB_USER = "conflow"
 
-    # rediss:// (not redis://) — ElastiCache's transit encryption is on;
-    # ioredis enables TLS automatically from this scheme alone.
-    REDIS_URL = "rediss://${module.redis.primary_endpoint}:${module.redis.port}"
+    # REDIS_URL itself is assembled at container start — see the API
+    # service's identical note above.
+    REDIS_HOST = module.redis.primary_endpoint
+    REDIS_PORT = tostring(module.redis.port)
 
     IMAGE_STORE         = "minio" # see the API's own note on this — same pending MinioImageStore fix assumed
     S3_BUCKET           = local.cards_bucket_name

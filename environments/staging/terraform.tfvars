@@ -23,8 +23,8 @@ worker_max_count = 2
 # infra/'s defaults (true/false) are production-oriented — staging gets
 # iterated/torn down more often, so these are flipped for easy
 # destroy/recreate instead of blocking on deletion_protection.
-aurora_deletion_protection = false
-aurora_skip_final_snapshot = true
+rds_deletion_protection = false
+rds_skip_final_snapshot = true
 
 slack_channel_id = "REPLACE_WITH_SLACK_CHANNEL_ID"
 slack_team_id    = "REPLACE_WITH_SLACK_WORKSPACE_ID"

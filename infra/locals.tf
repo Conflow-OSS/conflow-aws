@@ -20,15 +20,23 @@ locals {
   #     via a file (gcloud auth application-default login, mounted in);
   #     there's nowhere on Fargate to mount that from.
   #   - assemble DATABASE_URL from DB_HOST/DB_PORT/DB_USER/DB_NAME (plain
-  #     env) + DB_PASSWORD (a secret) — Terraform can never see Aurora's
+  #     env) + DB_PASSWORD (a secret) — Terraform can never see RDS's
   #     AWS-managed master password to build the full URL itself (that's
   #     the entire point of manage_master_user_password), so the one
   #     connection-string env var the app expects has to be assembled at
   #     container start instead.
+  #   - assemble REDIS_URL the same way, from REDIS_HOST/REDIS_PORT (plain
+  #     env) + REDIS_AUTH_TOKEN (a secret) — same reason: the AUTH token is
+  #     written into ElastiCache via a write-only argument (see
+  #     modules/elasticache-redis), so Terraform state never has the full
+  #     URL to hand the app directly.
   entrypoint_prelude = join(" && ", [
     "printf '%s' \"$VERTEX_SERVICE_ACCOUNT_KEY\" > /tmp/vertex-key.json",
     "export GOOGLE_APPLICATION_CREDENTIALS=/tmp/vertex-key.json",
     "export DATABASE_URL=\"postgres://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME\"",
+    # rediss:// (not redis://) — ElastiCache's transit encryption is on;
+    # ioredis enables TLS automatically from this scheme alone.
+    "export REDIS_URL=\"rediss://:$REDIS_AUTH_TOKEN@$REDIS_HOST:$REDIS_PORT\"",
   ])
 
   api_command    = ["sh", "-c", "${local.entrypoint_prelude} && exec node dist/api/server.js"]

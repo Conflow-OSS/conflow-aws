@@ -10,8 +10,8 @@ output "distribution_domain_name" {
   value = module.infra.distribution_domain_name
 }
 
-output "aurora_cluster_endpoint" {
-  value = module.infra.aurora_cluster_endpoint
+output "rds_proxy_endpoint" {
+  value = module.infra.rds_proxy_endpoint
 }
 
 output "redis_primary_endpoint" {

@@ -46,14 +46,16 @@ module "ecs_service_api" {
     # BFF's copy exactly.
     API_TOKEN = aws_secretsmanager_secret.api_token.arn
 
-    # Aurora's AWS-managed password — Terraform never sees the value, only
-    # this ARN. Consumed by local.entrypoint_prelude to assemble
-    # DATABASE_URL at container start.
-    DB_PASSWORD = "${module.aurora.master_user_secret_arn}:password::"
+    # RDS's AWS-managed password — Terraform never sees the value, only
+    # this ARN. The app authenticates to the PROXY with this same
+    # username/password (see modules/rds-proxy). Consumed by
+    # local.entrypoint_prelude to assemble DATABASE_URL at container start.
+    DB_PASSWORD = "${module.rds_postgres.master_user_secret_arn}:password::"
 
     VOYAGE_API_KEY             = "${aws_secretsmanager_secret.external_api_credentials.arn}:VOYAGE_API_KEY::"
     IMEJIS_API_KEY             = "${aws_secretsmanager_secret.external_api_credentials.arn}:IMEJIS_API_KEY::"
     VERTEX_SERVICE_ACCOUNT_KEY = "${aws_secretsmanager_secret.external_api_credentials.arn}:VERTEX_SERVICE_ACCOUNT_KEY::"
+    REDIS_AUTH_TOKEN           = "${aws_secretsmanager_secret.external_api_credentials.arn}:REDIS_AUTH_TOKEN::"
   }
 
   environment = merge(var.app_environment, {
@@ -62,14 +64,18 @@ module "ecs_service_api" {
     # unreachable from the Service Connect proxy inside its own task.
     API_HOST = "0.0.0.0"
 
-    DB_HOST = module.aurora.cluster_endpoint
-    DB_PORT = tostring(module.aurora.port)
-    DB_NAME = module.aurora.database_name
+    # The proxy's endpoint, not the instance's own — see modules/rds-proxy.
+    DB_HOST = module.rds_proxy.endpoint
+    DB_PORT = tostring(module.rds_postgres.port)
+    DB_NAME = module.rds_postgres.database_name
     DB_USER = "conflow"
 
-    # rediss:// (not redis://) — ElastiCache's transit encryption is on;
-    # ioredis enables TLS automatically from this scheme alone.
-    REDIS_URL = "rediss://${module.redis.primary_endpoint}:${module.redis.port}"
+    # REDIS_URL itself is assembled at container start by
+    # local.entrypoint_prelude — it needs REDIS_AUTH_TOKEN (a secret,
+    # above), which Terraform never has as a plain value to build the full
+    # URL with directly.
+    REDIS_HOST = module.redis.primary_endpoint
+    REDIS_PORT = tostring(module.redis.port)
 
     # Assumes MinioImageStore's pending fix (optional credentials/endpoint,
     # urlFor() not doubling the bucket name into the path) — see IaC.md's

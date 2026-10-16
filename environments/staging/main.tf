@@ -33,10 +33,10 @@ module "infra" {
   worker_cpu       = var.worker_cpu
   worker_memory    = var.worker_memory
 
-  aurora_min_capacity        = var.aurora_min_capacity
-  aurora_max_capacity        = var.aurora_max_capacity
-  aurora_deletion_protection = var.aurora_deletion_protection
-  aurora_skip_final_snapshot = var.aurora_skip_final_snapshot
+  rds_instance_class      = var.rds_instance_class
+  rds_allocated_storage   = var.rds_allocated_storage
+  rds_deletion_protection = var.rds_deletion_protection
+  rds_skip_final_snapshot = var.rds_skip_final_snapshot
 
   redis_node_type = var.redis_node_type
 
@@ -55,6 +55,7 @@ module "infra" {
   voyage_api_key             = var.voyage_api_key
   imejis_api_key             = var.imejis_api_key
   vertex_service_account_key = var.vertex_service_account_key
+  redis_auth_token           = var.redis_auth_token
 
   external_credentials_version = var.external_credentials_version
 }
