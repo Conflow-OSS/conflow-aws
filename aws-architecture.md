@@ -8,21 +8,23 @@ this.
 ```mermaid
 flowchart LR
     U[User] -->|HTTPS| CF[CloudFront + WAF]
-    CF --> ALB[ALB]
+    CF -->|secret header| ALB[ALB]
     ALB --> BFF[Fargate — BFF, min 2, multi-AZ]
     BFF -->|Service Connect| API[Fargate — REST API, min 2, multi-AZ]
-    API --> AURORA[(Aurora Serverless v2<br/>0.5-1 ACU)]
-    API --> REDIS[(ElastiCache Redis<br/>classic, single-AZ)]
+    API --> PROXY[(RDS Proxy)]
+    PROXY --> RDS[(RDS Postgres)]
+    API --> SQS[(SQS queue + DLQ)]
+    API --> REDIS[(ElastiCache Valkey<br/>pub/sub only, single-AZ)]
     API --> S3EP[S3 Gateway Endpoint]
-    WRK[Fargate Spot — Worker<br/>min 1, multi-AZ] --> REDIS
-    WRK --> AURORA
+    WRK[Fargate — Worker<br/>min 1, mixed FARGATE+Spot, multi-AZ] --> SQS
+    WRK --> REDIS
+    WRK --> PROXY
     WRK --> NAT[NAT Gateway]
     WRK --> S3EP
     NAT --> EXT[Vertex AI / Voyage / Imejis]
     S3EP --> S3[(S3 — private, card images)]
     S3 -->|OAC| CF
-    LAMBDA[Lambda — queue-depth poll<br/>every 1 min] --> REDIS
-    LAMBDA --> CW[CloudWatch]
+    SQS -->|ApproximateNumberOfMessagesVisible| CW[CloudWatch]
     CW -->|target-tracking| WRK
     CW -->|alarm| SNS[SNS]
     SNS --> SLACK[Slack]
@@ -48,7 +50,14 @@ blocks at the edge** (a 2024 pricing change) — so blocking bad traffic here
 is both more headroom and strictly cheaper than letting it travel all the
 way to the ALB first. The ALB's own security group is restricted to
 CloudFront's managed prefix list, so the ALB can't be reached by skipping
-CloudFront entirely.
+CloudFront entirely — but a prefix list only proves a request came through
+*some* CloudFront distribution, including another AWS customer's, since
+prefix lists are shared infrastructure. CloudFront also injects a secret
+header on every request it forwards to the ALB origin, and the ALB only
+forwards requests carrying it (anything else gets a flat 403), which closes
+that specific gap. The header's value is a plain `random_id`, not a secret
+anyone needs to know by hand — its only job is proving "this came through
+my distribution," not authenticating a person.
 
 AWS Shield Standard — automatic, free, included on CloudFront and the ALB —
 handles network/transport-layer DDoS. WAF is a different, narrower thing: it
@@ -85,52 +94,59 @@ tracking, p95/p99 latency alarms.
 
 ## Worker
 
-Fargate **Spot**, min 1 task (not 2 — a worker gap just delays queue
-processing, it isn't user-facing downtime the way a BFF/API gap would be),
-spread across AZs rather than pinned to one, since Spot capacity
-availability varies per AZ and diversifying reduces interruption frequency.
-Spot is only a safe choice here *because* the generation job handler is
-already resumable and idempotent (see `Architecture.md`) — a Spot
-reclamation is functionally the same event as the BullMQ stalled-job
-redelivery that originally motivated building that resumability, and both
-are now handled the same way: a Postgres advisory lock stops a redelivered
-job from racing a still-running one, and per-step checkpointing means a
-genuinely-interrupted job resumes instead of restarting.
+Fargate, min 1 task (not 2 — a worker gap just delays queue processing, it
+isn't user-facing downtime the way a BFF/API gap would be), spread across
+AZs rather than pinned to one. **Mixed capacity provider strategy**, not
+100% Spot: `{FARGATE, base=1, weight=1}` + `{FARGATE_SPOT, base=0,
+weight=4}`. Fargate does not automatically replace unavailable Spot
+capacity with on-demand, so a Spot-only strategy has no floor at all — the
+`base = 1` on-demand slot guarantees at least one task survives a Spot
+capacity crunch, while the rest stays mostly Spot for cost. Spot is only a
+safe choice here at all *because* the generation job handler is already
+resumable and idempotent (see `Architecture.md`) — a Spot reclamation is
+functionally the same event as the job redelivery that originally
+motivated building that resumability (SQS's visibility timeout now, same
+role BullMQ's stalled-job detection played before), and both are handled
+the same way: an atomic claim + lease (not a held lock — see "Resolved"
+below) stops a redelivered job from racing a still-running one, and
+per-step checkpointing means a genuinely-interrupted job resumes instead of
+restarting.
 
-Autoscaling tracks Redis queue depth — but unlike SQS, Redis has no built-in
-CloudWatch metric for "how many jobs are waiting," so a small scheduled
-Lambda bridges the gap: every minute, it asks BullMQ for the waiting count
-and publishes it as a custom CloudWatch metric, which a target-tracking
-policy on the worker service scales against. This Lambda is the single
-piece of this plan that exists purely to work around Redis not being a
-managed AWS service with native queue-depth visibility — see "Pending
-decisions" below.
+Autoscaling tracks `AWS/SQS`'s `ApproximateNumberOfMessagesVisible` — a
+native CloudWatch metric SQS publishes for free, no Lambda or custom metric
+needed the way the original Redis/BullMQ design required (see "Resolved"
+below).
 
 ## Data layer
 
-**Aurora Serverless v2** for Postgres + pgvector, not plain RDS — the
-traffic shape (long idle stretches, occasional bursts) suits Serverless v2's
-true in-place elasticity (no failover or dropped connections scaling within
-its ACU range) far better than hand-rolling autoscaling for a fixed RDS
-instance, which has no native compute-autoscaling at all and would still
-take a failover-like hit on every manual resize. Configured at
-`min_capacity = 0.5`, true scale-to-zero accepted (roughly a 15-second
-resume on the first request after real idle time — judged acceptable given
-the app already tolerates brief reconnects by design). `max_capacity = 1` is
-deliberately tight for now, a conscious trade given current load, not an
-oversight — see "Pending decisions."
+**RDS Postgres + RDS Proxy**, not Aurora Serverless v2 — a reversal from
+the original choice, not the original choice refined. Aurora Serverless v2
+won the first comparison specifically for scale-to-zero. That stopped being
+the deciding factor once RDS Proxy entered the picture: the connection-pool
+pressure research that motivated adding a proxy (so the API/worker's own
+pool doesn't exhaust the database's connection limit under a traffic
+surge) needs a stable backend regardless — RDS Proxy pools connections to
+a target that's actually there, it has nothing to offer a scaled-to-zero
+database. With scale-to-zero off the table, plain RDS is simply cheaper for
+a provisioned instance (no Aurora compute/IO premium), and RDS Proxy works
+identically with either engine — so there's no remaining reason to pay
+Aurora's premium here. The app's `DB_HOST` now points at the proxy's
+endpoint; `manage_master_user_password` still means Terraform never sees
+the real password either way.
 
 **ElastiCache for Valkey**, not Redis OSS — a choice made during
 implementation. ElastiCache caps Redis OSS at version 7.1 going forward
 (7.2+ is Valkey-only), AWS now steers every new deployment toward Valkey
 (cheaper, actively developed), and it's a wire-protocol-compatible fork of
-Redis 7.2 — BullMQ's `ioredis` client is unaffected either way. Classic
+Redis 7.2 — the app's `ioredis` client is unaffected either way. Classic
 replication group (cluster mode disabled), **not** ElastiCache Serverless —
-Serverless's fixed `maxmemory-policy` is incompatible with BullMQ, which
-specifically requires `noeviction` (losing a queued job to eviction is a
-correctness bug for a job queue, not just a performance one). Single node,
-no read replica, single-AZ — a deliberate, revisit-later trade-off, not a
-blind spot (see "Pending decisions").
+Serverless's fixed `maxmemory-policy` would be incompatible with a
+BullMQ-backed deployment (not this one — see "Resolved" below), which
+specifically requires `noeviction`. Single node, no read replica,
+single-AZ — a deliberate, revisit-later trade-off, not a blind spot (see
+"Pending decisions"). Now carries **AUTH** too (`auth_token_wo`, write-only,
+never stored in state) and is used for job progress/completion pub/sub
+only, not queue data — SQS carries the job messages themselves.
 
 **S3**, private, fronted by CloudFront via Origin Access Control rather than
 a public bucket. The images themselves are meant to be public (they're
@@ -155,53 +171,75 @@ than time-critical.
 
 Secrets split by who needs to read them, not consolidated for convenience:
 one secret holding only the BFF→API bearer token, readable only by the
-BFF's task role; a separate secret holding the external model/embedding/card
-API credentials (Voyage, Imejis, Vertex AI), readable by the API's and
-worker's task roles. The BFF has no IAM path to the LLM/embedding
-credentials at all — it never calls those services, so it has no reason to
-be able to read them, even though it shares the same VPC as everything that
-does. Full reasoning and the Vertex-AI-specific credential question (static
-service account key vs. Workload Identity Federation with AWS) is in
-`IaC.md`.
+BFF's task role; a second secret holding the external model/embedding/card
+API credentials (Voyage, Imejis, Vertex AI) plus the Redis AUTH token
+(joined once AUTH was wired up — same "API + worker" shape already fit
+it), readable by the API's and worker's task roles; a third, AWS-mandated
+secret (`ecr-pullthroughcache/ghcr`) holding a GitHub PAT, read by ECR
+itself at image-pull time, not by any app-layer role at all. The BFF has
+no IAM path to the LLM/embedding credentials at all — it never calls those
+services, so it has no reason to be able to read them, even though it
+shares the same VPC as everything that does. Full reasoning and the
+Vertex-AI-specific credential question (static service account key vs.
+Workload Identity Federation with AWS) is in `IaC.md`.
 
 ## Monitoring and alerting
 
 ElastiCache CPU and memory feed CloudWatch alarms into an SNS topic, which
-posts to Slack (via AWS Chatbot, no custom code). Scaling Redis itself in
-response is a **manual** action for now, not automated — see "Pending
-decisions."
+posts to Slack (via AWS Chatbot, no custom code). A second alerting group
+watches the SQS DLQ's depth — any message arriving there means a job
+failed every delivery attempt, worth a human looking at it for a
+deliberate redrive rather than a silent auto-retry. Scaling Redis itself in
+response to its own alarms is a **manual** action for now, not automated —
+see "Pending decisions."
+
+## Resolved
+
+### Redis/BullMQ → SQS + Valkey pub/sub for the job queue
+
+**Originally deferred ("stay on Redis + BullMQ, to avoid reworking the
+existing flow"), later reversed.** The app itself gained a
+`JOB_BACKEND=bullmq|sqs` switch, so the codebase stays queue-agnostic (a
+laptop or another cloud can still run plain Redis/BullMQ) — but this AWS
+deployment commits to SQS + Valkey pub/sub only, not both backends side by
+side. What this bought, concretely: the queue-depth Lambda and its
+CloudWatch-bridging code disappeared entirely, since SQS publishes
+`ApproximateNumberOfMessagesVisible` natively; a DLQ with
+`maxReceiveCount` gives real retry-then-dead-letter behavior the Redis
+queue never had; and the connection-pooling research that motivated moving
+off Aurora Serverless v2 (see Data layer above) applies the same pressure
+to a held BullMQ connection that it does to the database — SQS has no
+equivalent problem, since there's no persistent connection to hold open at
+all. What it cost: no SQS equivalent of BullMQ's `QueueEvents` push
+notifications, so job events are now relayed over a plain Valkey pub/sub
+channel the worker publishes to directly (`worker/index-sqs.ts`) — a
+little more app code than "swap the transport," but still a thin adapter
+around the same `handleJob()` business logic BullMQ used.
+
+### The duplicate-work window from a connection drop
+
+**Closed.** The Postgres advisory lock that used to protect a generation
+run from running twice concurrently was scoped to its own database
+connection staying alive — a connection drop specific to that session
+could, in principle, let a second attempt start before the first noticed,
+and more immediately, an advisory lock held for a whole run's lifetime is
+incompatible with RDS Proxy's connection pooling in the first place.
+Replaced with an atomic claim + lease (`claimed_at`/`claimed_by` columns
+on `runs`, periodic heartbeat renewal, a random per-attempt token so a
+stray renewal from an attempt that's since lost the claim can't overwrite
+a legitimate new owner's) — no held connection, works correctly behind
+RDS Proxy, and an attempt that loses its claim mid-run stops at its next
+checkpoint instead of continuing to burn work, without ever marking the
+run `failed` for what's really just a handoff to another attempt.
+
+### Aurora's 1 ACU ceiling
+
+**Moot.** Aurora Serverless v2 is gone (see Data layer above) — plain RDS
+has no ACU ceiling to revisit. Its own sizing (instance class, allocated
+storage, RDS Proxy's connection-pool config) is a new, separate "revisit
+with real usage data" item — see `IaC.md`'s Known gaps.
 
 ## Pending decisions
-
-### Redis vs. SQS for the job queue
-
-**Current choice: stay on Redis + BullMQ, specifically to avoid reworking
-the existing flow.** Worth revisiting, and here's the honest trade either
-way:
-
-- **What SQS would remove entirely:** the queue-depth Lambda and its
-  CloudWatch bridge, disappear completely — SQS publishes
-  `ApproximateNumberOfMessagesVisible` to CloudWatch natively, and
-  Application Auto Scaling can target-track a **metric math expression**
-  (queue depth ÷ running task count) declared directly in the scaling
-  policy, with zero custom code. SQS's redrive policy + `maxReceiveCount`
-  also gives proper retry-then-dead-letter behavior, which the queue doesn't
-  have today (BullMQ's `attempts` isn't configured, so a job that throws —
-  as opposed to one that stalls — currently gets zero automatic retries).
-- **What SQS would cost:** there's no SQS equivalent of BullMQ's
-  `QueueEvents` push notifications, which is what currently feeds the live
-  SSE progress relay. Since the database is already the real source of
-  truth (see `Architecture.md`), the natural replacement is switching the
-  SSE route from subscribing to Redis pub/sub to polling the run row every
-  couple of seconds — a small, consistent simplification rather than a
-  structural problem, but it is a real code change, not a drop-in swap.
-- **Kafka/MSK was considered and ruled out** — meaningfully heavier
-  operationally (cluster/broker/partition management) than either option,
-  and its lag-based metrics are less turnkey for autoscaling than SQS's
-  native one. Its actual strengths (massive sustained throughput, multiple
-  independent consumer groups replaying one log) don't match this
-  workload's shape (tens of thousands of independent, one-shot jobs, not a
-  continuous high-volume stream).
 
 ### ElastiCache Multi-AZ
 
@@ -212,14 +250,6 @@ with automatic failover is cheap relative to the rest of this stack; revisit
 once it's worth the added cost, or sooner if the single-node risk actually
 bites.
 
-### Aurora's 1 ACU ceiling
-
-Deliberately tight for current load. The ceiling that matters more than the
-floor once real traffic grows — Serverless v2's whole value is scaling up
-cleanly during a burst, and a cap this close to the floor leaves almost no
-room to do that. Revisit as soon as usage data says it's worth it, before
-it becomes a real bottleneck rather than a cost optimization.
-
 ### Redis vertical scaling
 
 Manual for now (CloudWatch alarm → Slack → a human resizes the node), not
@@ -229,17 +259,6 @@ cluster-mode-enabled deployments and only adds/removes shards or replicas,
 never changes a node's instance type automatically. Building that
 automation (a Lambda watching CloudWatch, calling `ModifyReplicationGroup`)
 is a real future option if manual response ever proves too slow in
-practice — not attempted yet since Redis's actual load here (BullMQ job
-metadata, not cache traffic) is small and unlikely to need it soon.
-
-### The one remaining duplicate-write window
-
-Not AWS-specific, carried over from the application layer: the Postgres
-advisory lock that protects a generation run from running twice
-concurrently is scoped to the lock's own database connection staying alive.
-A connection drop specific to that one session, while the rest of the job
-keeps running on an external model call, could in principle let a second
-attempt start before the first notices. Closing this fully means changing
-how post regeneration frees up its `(topic_id, variant_index)` slot — a
-separate, riskier change, deliberately not bundled into the resumability
-work that already shipped.
+practice — not attempted yet since Redis's actual load here (job
+progress/completion pub/sub, not cache or queue traffic) is small and
+unlikely to need it soon.

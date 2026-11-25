@@ -87,12 +87,13 @@ identity running OpenTofu, the Cloudflare zone/token) already exists.
 - **Module layout:** `environments/staging` and `environments/production`
   are the two root modules (one per environment), each composing a shared,
   non-root `infra` module. `infra` imports local modules per component —
-  `network`, `ecs-cluster`, `ecs-service`, `alb`, `aurora-postgres`,
-  `elasticache-redis`, `object-storage`, `dns`, `waf`, `cdn`,
-  `queue-depth-lambda`, `alerting` — plus a handful of resources declared
-  directly in `infra` itself where they're pure glue between two already-
-  complete modules (the S3 bucket policy wiring in CloudFront's OAC, the
-  final Cloudflare CNAME, the Secrets Manager secrets + their IAM grants).
+  `network`, `ecs-cluster`, `ecs-service`, `alb`, `rds-postgres`,
+  `rds-proxy`, `elasticache-redis`, `object-storage`, `dns`, `waf`, `cdn`,
+  `sqs`, `alerting` — plus a handful of resources declared directly in
+  `infra` itself where they're pure glue between two already-complete
+  modules (the S3 bucket policy wiring in CloudFront's OAC, the final
+  Cloudflare CNAME, the Secrets Manager secrets + their IAM grants, the ECR
+  pull-through cache rule).
   `ecs-service` is one reusable module called three times (BFF, API,
   worker), not three separate modules — the differences between them (load
   balancer vs Service Connect vs neither, Fargate vs Fargate Spot, which
@@ -112,25 +113,26 @@ identity running OpenTofu, the Cloudflare zone/token) already exists.
 1. **Networking** — VPC, public + private subnets across 2 AZs minimum,
    Internet Gateway, NAT Gateway, route tables, the S3 Gateway VPC Endpoint.
    Everything else lives inside this.
-2. **Data layer** — Aurora Serverless v2 cluster, ElastiCache replication
-   group, the S3 bucket. These take real time to provision (Aurora
-   especially) and nothing else can start until they exist.
+2. **Data layer** — the RDS Postgres instance + its RDS Proxy, the SQS
+   queue + DLQ, ElastiCache replication group, the S3 bucket. These take
+   real time to provision and nothing else can start until they exist.
 3. **Compute** — ECS cluster, task definitions, services, Service Connect
    namespace, autoscaling targets/policies.
 4. **DNS & TLS** — the ACM certificate (`us-east-1`) and its Cloudflare
    validation records. Must reach `ISSUED` before CloudFront can reference
    it, so this has to land before step 5.
-5. **Edge** — CloudFront distribution(s), WAF Web ACL + association, ALB +
-   listener + target group, then the final Cloudflare CNAME pointed at the
-   distribution.
-6. **Observability/automation glue** — the queue-depth Lambda, CloudWatch
-   alarms, SNS topic + Slack subscription.
+5. **Edge** — CloudFront distribution(s) (with the ALB's secret header set
+   as a custom origin header), WAF Web ACL + association, ALB + listener +
+   listener rule + target group, then the final Cloudflare CNAME pointed at
+   the distribution.
+6. **Observability/automation glue** — CloudWatch alarms (Redis health, DLQ
+   depth), SNS topics + Slack subscriptions.
 
 ## Networking
 
 - VPC with **public subnets** (ALB, NAT Gateway) and **private subnets**
-  (everything else — Fargate tasks, Aurora, ElastiCache) across at least 2
-  AZs.
+  (everything else — Fargate tasks, RDS, RDS Proxy, ElastiCache) across at
+  least 2 AZs.
 - **One NAT Gateway** (single-AZ, cost-optimized choice, accepted trade-off —
   see `aws-architecture.md`). Both the worker's and the API's private
   subnets route `0.0.0.0/0` through it, for their calls to Vertex AI, Voyage,
@@ -145,7 +147,13 @@ identity running OpenTofu, the Cloudflare zone/token) already exists.
 - `aws_ecs_service` on Fargate, **min 2 tasks, spread across both AZs**, in
   the private subnets.
 - `aws_lb` (ALB) in the **public** subnets + `aws_lb_target_group` +
-  `aws_lb_listener` (443, ACM cert) pointed at the service.
+  `aws_lb_listener` (443, ACM cert). The listener's own `default_action` is
+  a flat 403 (`fixed-response`); the real forward to the target group only
+  happens via a higher-priority `aws_lb_listener_rule` matching a secret
+  header CloudFront injects on every request (`custom_header` on the ALB
+  origin — see Edge below) — proves a request actually came through this
+  distribution, not just *some* CloudFront distribution matching the
+  managed prefix list.
 - `aws_appautoscaling_target` (min 2, max 5) with **two**
   `aws_appautoscaling_policy` target-tracking resources on the same target —
   one on `ALBRequestCountPerTarget`, one on `ECSServiceAverageCPUUtilization`.
@@ -177,39 +185,62 @@ identity running OpenTofu, the Cloudflare zone/token) already exists.
 
 ## Worker
 
-- `aws_ecs_service`, **min 1 task**, Fargate **Spot** capacity provider, task
-  placement spread across AZs (don't pin to one AZ — Spot capacity
-  availability varies per AZ, and restricting to one increases interruption
-  frequency).
+- `aws_ecs_service`, **min 1 task**, a **mixed capacity provider strategy**
+  — `{FARGATE, base=1, weight=1}` + `{FARGATE_SPOT, base=0, weight=4}` —
+  not 100% Spot. Fargate doesn't automatically replace unavailable Spot
+  capacity with on-demand, so a Spot-only strategy has no guaranteed floor;
+  `base = 1` on FARGATE guarantees at least one task survives a Spot
+  capacity crunch, with the rest mostly Spot (safe because the job handler
+  is idempotent/resumable). Task placement spread across AZs, not pinned to
+  one — Spot capacity availability varies per AZ. `stop_timeout = 30` set
+  explicitly on the task definition's container, matching Fargate's own
+  platform default rather than leaving it implicit.
 - `aws_appautoscaling_target` (min 1, max 5) with a target-tracking policy on
-  a **customized metric specification** pointed at the custom namespace/metric
-  the queue-depth Lambda publishes (see below) — there's no native
-  queue-depth CloudWatch metric for Redis the way SQS publishes one for free,
-  which is the entire reason the Lambda exists.
+  a **customized metric specification** pointed at `AWS/SQS`'s
+  `ApproximateNumberOfMessagesVisible`, dimensioned by queue name — a
+  native CloudWatch metric SQS publishes for free, unlike Redis/BullMQ
+  which needed a scheduled Lambda to bridge the gap (see "Job queue — SQS"
+  below).
 - Task SG: outbound to the NAT Gateway (external APIs), outbound to
-  ElastiCache's SG, outbound to Aurora's SG, outbound to the S3 Gateway
+  ElastiCache's SG, outbound to RDS Proxy's SG, outbound to the S3 Gateway
   Endpoint's prefix list. No inbound rules needed — it only ever initiates
   connections.
 
-## PostgreSQL — Aurora Serverless v2
+## PostgreSQL — RDS + RDS Proxy
 
-- `aws_rds_cluster` with `engine_mode = "provisioned"` and a
-  `serverlessv2_scaling_configuration` block: `min_capacity = 0` in **both**
-  environments (true scale-to-zero — Aurora bills nothing while idle, and
-  idle is most of the time for this workload), `max_capacity = 1`
-  (deliberately capped low for now — see `aws-architecture.md`'s pending
-  decisions). `min_capacity = 0` needs an Aurora PostgreSQL engine version
-  that actually supports 0-ACU scaling — pin and confirm the exact minimum
-  version when writing the `aurora-postgres` module rather than assuming
-  whatever version gets picked qualifies. Verify the real cold-start latency
-  from a genuine zero (not the sub-second "paused but warm" case) during
-  staging testing, and record what was actually observed instead of
-  assuming a number.
-- One `aws_rds_cluster_instance` with `instance_class = "db.serverless"`.
-- Security group: inbound 5432 only from the API's and worker's task SGs.
+**Reversed from the original Aurora Serverless v2 choice** — see
+`aws-architecture.md`'s "Resolved" section for why. RDS Proxy (needed for
+graceful degradation under connection-pool pressure) requires a stable
+backend regardless, which removed Aurora Serverless v2's deciding
+advantage (scale-to-zero), and plain RDS is cheaper for a provisioned
+instance besides.
+
+- `aws_db_instance`, `engine = "postgres"`, `engine_version = "18.4"`
+  (confirmed current as of 2026-10 — pgvector 0.8.1 is supported from 18.1
+  onward; verify no newer minor exists before applying if this sits unused
+  for a while), `manage_master_user_password = true` (same AWS-managed-secret
+  mechanism Aurora used — confirmed available on plain RDS too, no change
+  to how the app consumes the password), `storage_type = "gp3"`,
+  `storage_encrypted = true`.
+- `modules/rds-proxy`: `aws_db_proxy` (`engine_family = "POSTGRESQL"`,
+  `require_tls = true`, `auth { auth_scheme = "SECRETS", iam_auth =
+  "DISABLED", secret_arn = <the instance's master-user secret>,
+  client_password_auth_type = "POSTGRES_SCRAM_SHA_256" }`) +
+  `aws_db_proxy_default_target_group` + `aws_db_proxy_target`
+  (`db_instance_identifier` — **a separate resource from the target
+  group**, easy to miss since the target group's own docs don't mention it
+  at all) + its own IAM role (`secretsmanager:GetSecretValue` scoped to
+  that one secret, assumed by `rds.amazonaws.com`).
+- The app's `DB_HOST` points at the **proxy's** endpoint, not the
+  instance's own. `DB_PASSWORD` is unchanged — the proxy authenticates
+  clients with the same master-user secret, just at a different hostname.
+- Security groups, two: the instance's own, inbound 5432 only from the
+  proxy's security group (not from the API's/worker's SGs directly —
+  everything goes through the proxy); the proxy's own, inbound 5432 from
+  the API's and worker's task SGs.
 - `pgvector` extension: created by the app's own `migrate` step
   (`CREATE EXTENSION IF NOT EXISTS vector`), not by OpenTofu — nothing to do
-  here beyond provisioning the cluster itself.
+  here beyond provisioning the instance itself.
 
 ## Redis — ElastiCache
 
@@ -233,17 +264,23 @@ identity running OpenTofu, the Cloudflare zone/token) already exists.
   explicitly setting `maxmemory-policy = noeviction` — the default isn't
   that, and BullMQ needs it.
 - Security group: inbound 6379 only from the API's and worker's task SGs.
-- **Both at-rest and transit (TLS) encryption are on.**
-  `transit_encryption_mode = "required"` — safe to set directly at
-  creation for a brand-new replication group (the `preferred` →
-  `required` two-step is only needed when migrating an *existing*,
-  already-running unencrypted cluster, per the resource's own docs).
-  `infra/`'s `REDIS_URL` uses `rediss://` (not `redis://`); `ioredis`
-  turns that into a TLS connection on its own, with no other app code
-  change needed in the common case. Not enabled here: `auth_token`
-  (Redis AUTH) — this closes the encryption-in-transit gap specifically
-  flagged as missing, not every possible Redis hardening option; AUTH is
-  a separate, available enhancement if it's ever needed.
+- **Both at-rest and transit (TLS) encryption are on**, plus **AUTH** —
+  `transit_encryption_mode = "required"` (safe to set directly at creation
+  for a brand-new replication group; the `preferred` → `required` two-step
+  is only needed when migrating an *existing*, already-running unencrypted
+  cluster), and `auth_token_wo`/`auth_token_wo_version` (write-only, same
+  mechanism as the Secrets Manager secrets below — never stored in state).
+  `infra/`'s `REDIS_URL` can no longer be assembled as a plain Terraform
+  string once AUTH is on (Terraform never has the token as a plain value),
+  so it's assembled at container start the same way `DATABASE_URL` is —
+  see App integration notes.
+- **This deployment uses Valkey for job progress/completion pub/sub only**
+  — SQS carries the job messages themselves (see "Job queue — SQS" below).
+  `noeviction` is kept anyway (harmless for pub/sub, since `PUBLISH` never
+  stores anything in the keyspace) — it's what this module would still
+  need if ever reused for a BullMQ-backed deployment instead, where losing
+  a queued job to eviction would be a correctness bug, not a performance
+  one.
 
 ## Object Storage
 
@@ -297,7 +334,14 @@ only job is getting CloudFront a certificate it can present for that domain:
 - One `aws_cloudfront_distribution` with:
   - Default behavior → the BFF's ALB as a custom origin (dynamic, not
     cached, all headers forwarded — this is the path the SSE route and
-    `/api/*` take).
+    `/api/*` take), with a `custom_header` block injecting a secret
+    value CloudFront sends on every request to this origin — the ALB
+    only forwards requests carrying it (see "Backend-for-Frontend & Web
+    Server" above), proving a request actually came through *this*
+    distribution rather than any CloudFront distribution matching the
+    managed prefix list. A plain `random_id`, not a write-only secret —
+    nothing with legitimate Terraform/console access needs to know it, it
+    only has to match between `modules/alb` and `modules/cdn`.
   - A second behavior (e.g. `/cards/*`) → the S3 bucket via the OAC origin,
     cached normally (immutable, content-addressed keys).
   - `aliases = [domain_name]` and a `viewer_certificate` block pointed at
@@ -321,25 +365,43 @@ only job is getting CloudFront a certificate it can present for that domain:
   argument, not the separate association resource (that resource is for
   regional scope — ALB, API Gateway, AppSync — only).
 
-## Queue-depth autoscaling — the Lambda
+## Job queue — SQS
 
-- `aws_lambda_function`, small Node/TS handler: connects to Redis, calls
-  BullMQ's `queue.getWaitingCount()`, `PutMetricData` to a custom CloudWatch
-  namespace (e.g. `Conflow/Worker`), metric name `QueueDepth`.
-- `aws_cloudwatch_event_rule` (EventBridge schedule, `rate(1 minute)`) +
-  `aws_lambda_permission` + `aws_cloudwatch_event_target` to trigger it.
-- IAM role: `cloudwatch:PutMetricData`, plus whatever's needed to reach
-  ElastiCache from inside the VPC (this Lambda needs VPC config — Redis is
-  private — so it needs its own ENI in the private subnets and the
-  ElastiCache SG opened to the Lambda's SG too).
-- This entire resource — Lambda, EventBridge rule, the extra SG opening — is
-  what disappears if the queue ever moves to SQS. See `aws-architecture.md`.
+**Replaces the Redis/BullMQ queue entirely in this deployment** — see
+`aws-architecture.md`'s "Resolved" section. The app itself stays
+queue-agnostic (`JOB_BACKEND=bullmq|sqs` — see App integration notes); this
+Terraform only ever provisions the SQS path.
 
-## Monitoring — Redis health → Slack
+- `modules/sqs`: a main `aws_sqs_queue` plus a DLQ, wired with an inline
+  `redrive_policy` (`maxReceiveCount`) on the main queue and a dedicated
+  `aws_sqs_queue_redrive_allow_policy` on the DLQ. `visibility_timeout_seconds`
+  must comfortably exceed how long a job can run before the worker's own
+  visibility-renewal loop extends it (`worker/index-sqs.ts`'s
+  `VISIBILITY_TIMEOUT_SECONDS`/`VISIBILITY_RENEW_MS`) — this mirrors
+  exactly the problem the Postgres claim/lease mechanism solves for a
+  redelivered run (see App integration notes), just at the SQS layer.
+- No Lambda, no EventBridge schedule, no extra ElastiCache security-group
+  opening — `ApproximateNumberOfMessagesVisible` is a native CloudWatch
+  metric SQS publishes for free, which is the entire reason this is
+  simpler than the Redis-queue design it replaces.
+- IAM: the API's task role gets `sqs:SendMessage`/`GetQueueAttributes`; the
+  worker's gets `sqs:ReceiveMessage`/`DeleteMessage`/
+  `ChangeMessageVisibility`/`GetQueueAttributes` — both scoped to the one
+  queue ARN, merged into each service's existing extra policy document
+  (`ecs-service` only takes one `task_role_policy_json` per service).
+- A DLQ arrival means a job failed every one of its `max_receive_count`
+  deliveries — worth a human looking at it for a deliberate redrive, not an
+  automatic retry (see Monitoring below).
+
+## Monitoring — Redis health + DLQ depth → Slack
 
 - `aws_cloudwatch_metric_alarm` on ElastiCache's `EngineCPUUtilization` and
   `DatabaseMemoryUsagePercentage`, threshold TBD from real usage.
-- `aws_sns_topic`, alarm actions point at it.
+- A separate `modules/alerting` call for the DLQ: `AWS/SQS`'s
+  `ApproximateNumberOfMessagesVisible` on the DLQ, threshold `0` — there's
+  no "a few are fine" tolerance for a dead-letter queue, any arrival is
+  worth a human looking at it.
+- `aws_sns_topic` per alerting group, alarm actions point at it.
 - Slack delivery: **AWS Chatbot** (`aws_chatbot_slack_channel_configuration`)
   subscribed to the SNS topic is the no-custom-code option — a Lambda
   posting to a Slack webhook is the fallback if Chatbot's channel
@@ -367,10 +429,18 @@ actually needs to read them — not one shared secret everything can see:
   inject it, the API to validate incoming requests against it. The
   worker's role has no grant on it at all — it runs no HTTP server, so it
   never validates anything.
-- **`external-api-credentials`** — `VOYAGE_API_KEY`, `IMEJIS_API_KEY`, and
-  the Vertex AI credential (see below). Both the **API's and the worker's**
-  task roles can read this one — the API needs it directly for its
-  synchronous edit/single-card routes, not just the worker.
+- **`external-api-credentials`** — `VOYAGE_API_KEY`, `IMEJIS_API_KEY`, the
+  Vertex AI credential (see below), and `REDIS_AUTH_TOKEN` (joined this
+  blob once Redis AUTH was wired up — same "read by both the API and
+  worker" shape already fit it). Both the **API's and the worker's** task
+  roles can read this one — the API needs it directly for its synchronous
+  edit/single-card routes, not just the worker.
+- **`ecr-pullthroughcache/ghcr`** — a GitHub PAT (`username`/`accessToken`
+  JSON shape, under AWS's own required `ecr-pullthroughcache/` name
+  prefix), used only to authenticate ECR's pull-through cache rule against
+  GHCR. Readable by nothing at the app layer — it's consumed by ECR itself
+  at image-pull time, not by any running service. See "Container registry
+  access" below for why this exists at all.
 
 **None of these secrets' real values ever pass through a normal OpenTofu
 argument, and that's deliberate, not incidental.** Any value a resource
@@ -386,7 +456,7 @@ required `secret_string_wo_version` integer) instead of plain
 `secret_string` — OpenTofu sends the value to the AWS provider for exactly
 this one apply and then discards its own copy, so it never lands in the
 plan or the state file at all, the same guarantee `manage_master_user_password`
-gives the Aurora password above, just applied by hand instead of by AWS.
+gives the RDS master password above, just applied by hand instead of by AWS.
 Rotating a value means bumping `secret_string_wo_version` manually (there's
 nothing stored to diff against, so that bump is what tells OpenTofu
 something changed) — an accepted bit of manual bookkeeping in exchange for
@@ -448,24 +518,37 @@ ports) while wiring `infra/`:
 - **`packages/server/Dockerfile` builds one image for both the API and the
   worker** (`@content-engine/server`), default `CMD ["node",
   "dist/api/server.js"]`; the worker overrides it with `["node",
-  "dist/worker/index.js"]`. A fixed fact of the image, not an
-  environment-specific setting — `infra/`'s `local.api_command` /
-  `local.worker_command` hardcode this rather than taking it as a
-  variable.
+  "dist/worker/index-sqs.js"]` (not `index.js` — this deployment commits to
+  the SQS + Valkey pub/sub backend only, see `JOB_BACKEND` below; `index.js`
+  is the BullMQ entrypoint, for a laptop or another cloud). A fixed fact of
+  the image, not an environment-specific setting — `infra/`'s
+  `local.api_command` / `local.worker_command` hardcode this rather than
+  taking it as a variable.
 - **The BFF reads `BACKEND_URL`, not any kind of "API base URL" name** —
   confirmed from `packages/web/.env.example`'s own comment.
+- **`JOB_BACKEND=sqs` and `SQS_QUEUE_URL`** are set on both the API and
+  worker — the app itself is queue-agnostic (`JOB_BACKEND=bullmq|sqs`), but
+  this Terraform only ever provisions the SQS path, so both services are
+  told to use it.
+- **The old session-scoped Postgres advisory lock is gone from the app** —
+  replaced with an atomic claim + lease (`claimed_at`/`claimed_by` columns
+  on `runs`, periodic heartbeat renewal) specifically so it works correctly
+  behind RDS Proxy's connection pooling, which an advisory lock held across
+  a whole run's lifetime would have defeated. Nothing for this repo to
+  configure — it's app-side, mentioned here only because it's *why* RDS
+  Proxy was safe to add without a worker-side redesign.
 - **`DATABASE_URL` and `REDIS_URL` are each a single connection-string env
-  var** — the app has no split `DB_HOST`/`DB_PORT`/etc. contract. Redis
-  has no auth token here, so `REDIS_URL` is just built directly as a plain
-  Terraform string. Postgres is different: Aurora's
-  `manage_master_user_password` means the password is never visible to
-  Terraform at all (the entire reason to use it), so there's no way to
-  assemble a complete `DATABASE_URL` as a plain resource argument. Fixed
-  with a shell wrapper in the container `command`
-  (`infra/locals.tf`'s `entrypoint_prelude`) that exports `DATABASE_URL`
-  from the separately-injected `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_NAME`
-  (plain) and `DB_PASSWORD` (a secret) immediately before `exec`-ing the
-  real start command. Entirely on the infra side — no app code changes.
+  var** — the app has no split `DB_HOST`/`DB_PORT`/etc. contract for
+  either. Neither can be assembled as a plain Terraform string: RDS's
+  `manage_master_user_password` means Terraform never sees the DB password,
+  and Redis AUTH means the same is true of `REDIS_AUTH_TOKEN` once that was
+  wired up. Both are fixed the same way, with a shell wrapper in the
+  container `command` (`infra/locals.tf`'s `entrypoint_prelude`) that
+  exports `DATABASE_URL` from `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_NAME`
+  (plain) + `DB_PASSWORD` (a secret), and `REDIS_URL` from
+  `REDIS_HOST`/`REDIS_PORT` (plain) + `REDIS_AUTH_TOKEN` (a secret),
+  immediately before `exec`-ing the real start command. Entirely on the
+  infra side — no app code changes.
 - **Vertex auth today is ADC via a file mounted from the host**
   (`gcloud auth application-default login`), not an env var at all —
   there's nothing to mount on Fargate. Same wrapper writes the
@@ -486,24 +569,47 @@ ports) while wiring `infra/`:
 
 Images are built and tagged via `docker-bake.hcl` in the OSS repo and pushed
 to GHCR (`ghcr.io/conflow-oss/conflow/server:1`,
-`ghcr.io/conflow-oss/conflow/webserver:1`), not ECR. The GHCR packages are
-**public** — Conflow is open source, so there's no reason to lock them down —
-which means task definitions reference the image directly
-(`image = "ghcr.io/conflow-oss/conflow/server:1"`), nothing else needed. No
-`repositoryCredentials`, no Secrets Manager secret, no extra IAM on the task
-execution role for this. (If that ever changes — a private fork, a
-proprietary build — the fallback is `repositoryCredentials.credentialsParameter`
-pointing at an `aws_secretsmanager_secret` holding a GHCR PAT with
-`read:packages`, plus `secretsmanager:GetSecretValue` on the execution role.)
+`ghcr.io/conflow-oss/conflow/webserver:1`), but task definitions pull them
+through an **ECR pull-through cache** instead of from `ghcr.io` directly
+(`aws_ecr_pull_through_cache_rule`, `ecr_repository_prefix = "ghcr"`,
+`upstream_registry_url = "ghcr.io"`) — ECR fetches and caches each image on
+first pull; every later pull is served from ECR itself, avoiding both NAT
+egress on every task start and GHCR's anonymous-pull rate limiting.
+
+**GHCR requires authentication for pull-through caching, even though the
+images themselves are public** — confirmed against AWS's own docs, not
+assumed going in (only ECR Public, Quay, and the Kubernetes registry are
+auth-free upstreams; GHCR, Docker Hub, and a few others all need
+credentials regardless of the image's own visibility). That means a GitHub
+PAT (`read:packages` scope) stored in a Secrets Manager secret named
+`ecr-pullthroughcache/ghcr` — AWS requires that exact name prefix — with
+value `{"username": ..., "accessToken": ...}`, AWS's own required JSON
+shape for this, referenced by the rule's `credential_arn`. See
+`prerequisites.md` for how to generate the PAT.
+
+Each service's task execution role (the same role as its task role here —
+see Secrets & IAM above) gets `ecr:CreateRepository` and
+`ecr:BatchImportUpstreamImage`, scoped to the `ghcr/*` repository
+namespace — the pull-through-cache-specific additions.
+`ecr:GetAuthorizationToken`/`BatchGetImage`/`GetDownloadUrlForLayer`
+already come from the existing `AmazonECSTaskExecutionRolePolicy`
+attachment, so nothing new is needed there. `server_image`/
+`webserver_image` point at the ECR-cached path
+(`<account_id>.dkr.ecr.<region>.amazonaws.com/ghcr/conflow-oss/conflow/server:1`),
+not `ghcr.io` directly.
 
 ## Known gaps, carried over on purpose
 
-- **Fargate Spot is only safe because the worker's job handler is already
-  idempotent/resumable** (built in the OSS repo — checks run status, resumes
-  from stored checkpoints, Postgres advisory lock against double-execution).
-  If that code ever regresses, Spot stops being a safe choice here.
+- **The worker's Spot weight is only safe because the job handler is
+  already idempotent/resumable** (built in the OSS repo — checks run
+  status, resumes from stored checkpoints, an atomic claim + lease against
+  double-execution). The `base = 1` on-demand floor protects against a
+  Spot capacity crunch leaving zero tasks running, not against this — if
+  the resumability code ever regresses, Spot stops being a safe choice
+  here regardless of the floor.
 - **ElastiCache has no read replica yet** — a single node failure needs a
   manual replace-and-reconcile. Deferred deliberately; see
   `aws-architecture.md`.
-- **Aurora's max capacity (1 ACU) is deliberately tight** — fine for current
-  load, a real ceiling the moment traffic grows. Revisit before it bites.
+- **The RDS instance class/storage and RDS Proxy's connection-pool sizing
+  are both default/minimal for now** — fine for current load, worth
+  revisiting with real usage data rather than guessing ahead of it.

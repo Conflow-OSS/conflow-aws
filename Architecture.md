@@ -53,7 +53,10 @@ flowchart LR
 - **Worker.** Everything that's slow or expensive: the actual generation
   pipeline, batch card rendering, corpus re-seeding. Pulls jobs from a queue
   instead of being called directly, so it can scale independently of request
-  traffic and recover from being killed mid-job.
+  traffic and recover from being killed mid-job. The queue itself is
+  pluggable (a `JOB_BACKEND` switch, not just a conceptual design goal) —
+  the same business logic runs whether jobs arrive over Redis/BullMQ on a
+  laptop or SQS on AWS; only the thin transport adapter differs.
 
 Data layer underneath all four: **Postgres** is the one source of truth —
 every other signal (a queue's notion of "done", an in-memory cache, a push

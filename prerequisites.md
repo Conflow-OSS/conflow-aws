@@ -14,14 +14,14 @@ deliberately a plain script rather than OpenTofu. Read this before
   again after that.
 - A custom least-privilege policy attached to that user, scoped to exactly
   the services this stack touches: EC2/VPC (network, security groups, NAT),
-  ECS, Elastic Load Balancing, RDS, ElastiCache, S3, DynamoDB (the state
-  lock table), CloudFront, WAFv2, Lambda, EventBridge, Secrets Manager,
-  CloudWatch, SNS, Chatbot, STS, and IAM role/policy management — the last
-  one scoped by a resource-name
-  condition (e.g. role/policy names prefixed `conflow-`), not granted
-  broadly. IAM permissions are unavoidable here since the stack provisions
-  its own ECS task roles; the scoping is what keeps this from being
-  `AdministratorAccess` in disguise.
+  ECS, Elastic Load Balancing, RDS (including RDS Proxy), ElastiCache, S3,
+  SQS, ECR (for the pull-through cache rule), DynamoDB (the state lock
+  table), CloudFront, WAFv2, Secrets Manager, CloudWatch, SNS, Chatbot,
+  STS, and IAM role/policy management — the last one scoped by a
+  resource-name condition (e.g. role/policy names prefixed `conflow-`), not
+  granted broadly. IAM permissions are unavoidable here since the stack
+  provisions its own ECS task roles; the scoping is what keeps this from
+  being `AdministratorAccess` in disguise.
 - Programmatic access via a long-lived access key pair, used locally. This
   is a conscious trade-off for the current manual-apply workflow (see
   `IaC.md`) — revisit with IAM Identity Center or OIDC-based short-lived
@@ -59,26 +59,42 @@ deliberately a plain script rather than OpenTofu. Read this before
 
 ## Container images
 
-- The GHCR images referenced by tag in each environment's `terraform.tfvars`
+- The GHCR images built and pushed via the app repo's `docker-bake.hcl`
   (`ghcr.io/conflow-oss/conflow/server:<tag>`,
-  `ghcr.io/conflow-oss/conflow/webserver:<tag>`) must already be built and
-  pushed, via the app repo's `docker-bake.hcl`, before an `apply` that
-  references that tag. OpenTofu only references existing images; it never
-  builds or pushes them.
+  `ghcr.io/conflow-oss/conflow/webserver:<tag>`) must exist before an
+  `apply` that references that tag — OpenTofu only references existing
+  images, it never builds or pushes them.
+- **`server_image`/`webserver_image` in `terraform.tfvars` are the
+  ECR-cached path, not the raw `ghcr.io` one** — tasks pull through an ECR
+  pull-through cache rule (see `IaC.md`'s Container registry access
+  section), so the value looks like
+  `<account_id>.dkr.ecr.<region>.amazonaws.com/ghcr/conflow-oss/conflow/server:<tag>`.
+  Substitute the real account ID and region.
+- **A GitHub Personal Access Token with `read:packages` scope**, from a
+  GitHub account that can read Conflow's GHCR packages — needed because
+  GHCR requires authentication for ECR pull-through caching even though
+  the images themselves are public (confirmed against AWS's own docs). Set
+  as `github_username`/`github_pat` in `secrets.auto.tfvars` (see below) —
+  OpenTofu writes it into a Secrets Manager secret AWS itself requires for
+  this (`ecr-pullthroughcache/ghcr`), not an app-level credential.
 
 ## External API credentials
 
-- Voyage, Imejis, and Vertex AI credentials (and the BFF→API bearer token)
-  are obtained outside this repo. OpenTofu writes them straight into their
-  Secrets Manager secrets at `apply` time using **write-only** arguments
-  (`secret_string_wo` on `aws_secretsmanager_secret_version`, requires
-  OpenTofu >= 1.11 — see `IaC.md`), so even though the value is supplied
-  through a local `.tfvars`-style input, it never gets written to the plan
-  or the state file. Have these ready as a gitignored
-  `secrets.auto.tfvars` (never committed) before the first `apply` that
-  creates them — each secret resource has a paired version-number argument
-  that has to be bumped by hand whenever a value is rotated, since OpenTofu
-  keeps no copy of the old value to diff against.
+- Voyage, Imejis, Vertex AI, and Redis AUTH credentials (and the BFF→API
+  bearer token, and the GitHub PAT above) are obtained outside this repo.
+  OpenTofu writes them straight into their Secrets Manager secrets at
+  `apply` time using **write-only** arguments (`secret_string_wo` on
+  `aws_secretsmanager_secret_version`, `auth_token_wo` on
+  `aws_elasticache_replication_group`; both require OpenTofu >= 1.11 — see
+  `IaC.md`), so even though the value is supplied through a local
+  `.tfvars`-style input, it never gets written to the plan or the state
+  file. Have these ready as a gitignored `secrets.auto.tfvars` (never
+  committed) before the first `apply` that creates them — each secret
+  resource has a paired version-number argument that has to be bumped by
+  hand whenever a value is rotated, since OpenTofu keeps no copy of the old
+  value to diff against. `redis_auth_token` can be any long random string
+  you generate yourself (e.g. `openssl rand -hex 32`) — unlike the others,
+  nothing external needs to recognize it; it only has to match what you set.
 
 ## AWS quotas worth checking before the first apply
 
@@ -102,10 +118,3 @@ not something OpenTofu verifies for you:
   external API credentials and bearer token (see above) — present before
   the first `apply` that creates those secrets, not needed on every
   subsequent `apply` unless a value is rotating.
-- Node.js (any version matching `modules/queue-depth-lambda/lambda`'s
-  runtime — `nodejs22.x`) and npm, to build that Lambda's dependencies:
-  `cd modules/queue-depth-lambda/lambda && npm ci`. Needed before the first
-  `apply` that creates it, and again whenever its `package.json` changes —
-  `data.archive_file` only zips whatever's already on disk, it doesn't run
-  `npm install` itself (deliberately no `local-exec` provisioner for this —
-  see that module's `packaging.tf`).
