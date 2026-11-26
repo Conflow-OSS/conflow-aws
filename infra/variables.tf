@@ -133,6 +133,12 @@ variable "rds_allocated_storage" {
   default = 20
 }
 
+variable "rds_max_allocated_storage" {
+  description = "Upper limit for RDS storage autoscaling, in GiB. Set equal to rds_allocated_storage to disable."
+  type        = number
+  default     = 50
+}
+
 variable "rds_deletion_protection" {
   type    = bool
   default = true
@@ -152,12 +158,23 @@ variable "redis_node_type" {
 
 # --- Edge --------------------------------------------------------------
 
-variable "waf_rate_limit" {
+variable "waf_challenge_limit" {
   type    = number
-  default = 2000
+  default = 200
+}
+
+variable "waf_block_limit" {
+  type    = number
+  default = 400
 }
 
 # --- Alerting ----------------------------------------------------------
+
+variable "alert_email" {
+  description = "Email address for alarm notifications. Requires manual confirmation on first apply. null disables email."
+  type        = string
+  default     = null
+}
 
 variable "slack_channel_id" {
   type = string

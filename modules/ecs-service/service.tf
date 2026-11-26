@@ -30,6 +30,11 @@ resource "aws_ecs_service" "this" {
 
   health_check_grace_period_seconds = var.load_balancer != null ? var.health_check_grace_period_seconds : null
 
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
   dynamic "service_connect_configuration" {
     for_each = var.service_connect != null ? [var.service_connect] : []
     content {

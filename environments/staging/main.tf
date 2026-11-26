@@ -33,15 +33,18 @@ module "infra" {
   worker_cpu       = var.worker_cpu
   worker_memory    = var.worker_memory
 
-  rds_instance_class      = var.rds_instance_class
-  rds_allocated_storage   = var.rds_allocated_storage
-  rds_deletion_protection = var.rds_deletion_protection
-  rds_skip_final_snapshot = var.rds_skip_final_snapshot
+  rds_instance_class        = var.rds_instance_class
+  rds_allocated_storage     = var.rds_allocated_storage
+  rds_max_allocated_storage = var.rds_max_allocated_storage
+  rds_deletion_protection   = var.rds_deletion_protection
+  rds_skip_final_snapshot   = var.rds_skip_final_snapshot
 
   redis_node_type = var.redis_node_type
 
-  waf_rate_limit = var.waf_rate_limit
+  waf_challenge_limit = var.waf_challenge_limit
+  waf_block_limit     = var.waf_block_limit
 
+  alert_email      = var.alert_email
   slack_channel_id = var.slack_channel_id
   slack_team_id    = var.slack_team_id
 

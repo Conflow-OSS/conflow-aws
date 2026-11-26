@@ -13,15 +13,33 @@ data "aws_cloudfront_cache_policy" "caching_optimized" {
   name = "Managed-CachingOptimized"
 }
 
+# 6-hour TTL for static assets (the React build served by the BFF).
+# Keyed on the full URL only — headers and cookies are not part of the
+# cache key, since the static bundle is the same for every viewer.
+resource "aws_cloudfront_cache_policy" "static_6h" {
+  name        = "${var.name}-static-6h"
+  default_ttl = 21600
+  max_ttl     = 86400
+  min_ttl     = 0
+
+  parameters_in_cache_key_and_forwarded_to_origin {
+    cookies_config {
+      cookie_behavior = "none"
+    }
+    headers_config {
+      header_behavior = "none"
+    }
+    query_strings_config {
+      query_string_behavior = "none"
+    }
+  }
+}
+
 resource "aws_cloudfront_distribution" "this" {
   enabled    = true
   aliases    = [var.domain_name]
-  web_acl_id = module.waf.web_acl_arn
+  web_acl_id = var.web_acl_arn
 
-  # Default behavior: the BFF's ALB. Dynamic, not cached, every header
-  # forwarded — this is the path the SSE route and /api/* take, and it has
-  # to stay open for the duration of a generation run. See IaC.md's Edge
-  # section.
   origin {
     domain_name = var.alb_dns_name
     origin_id   = "alb"
@@ -39,16 +57,30 @@ resource "aws_cloudfront_distribution" "this" {
     }
   }
 
-  # /cards/* behavior: the private S3 bucket, reached only via this OAC —
-  # never a public bucket. Cached normally since card keys are
-  # content-addressed and immutable.
   origin {
     domain_name              = var.bucket_regional_domain_name
     origin_id                = "cards"
     origin_access_control_id = aws_cloudfront_origin_access_control.cards.id
   }
 
+  # Default behavior: the BFF's static assets (React build). Cached with a
+  # 6-hour TTL — the bundle is the same for every viewer, re-deploying the
+  # BFF container automatically serves new files and CloudFront picks them
+  # up after the TTL expires (or on a manual invalidation).
   default_cache_behavior {
+    target_origin_id       = "alb"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+
+    cache_policy_id = aws_cloudfront_cache_policy.static_6h.id
+  }
+
+  # /api/* — dynamic traffic proxied to the backend by the BFF. Not cached;
+  # every header/cookie/query string forwarded so auth tokens, SSE streams,
+  # etc. work unchanged.
+  ordered_cache_behavior {
+    path_pattern           = var.api_path_pattern
     target_origin_id       = "alb"
     viewer_protocol_policy = "redirect-to-https"
     allowed_methods        = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
@@ -58,6 +90,8 @@ resource "aws_cloudfront_distribution" "this" {
     origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer.id
   }
 
+  # /cards/* — immutable, content-addressed card images from the private S3
+  # bucket via OAC.
   ordered_cache_behavior {
     path_pattern           = var.cards_path_pattern
     target_origin_id       = "cards"

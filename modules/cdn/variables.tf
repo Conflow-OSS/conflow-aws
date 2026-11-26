@@ -35,7 +35,13 @@ variable "cards_path_pattern" {
   default = "/cards/*"
 }
 
-variable "waf_rate_limit" {
-  type    = number
-  default = 2000
+variable "api_path_pattern" {
+  description = "Path pattern for dynamic API traffic — forwarded to the ALB uncached."
+  type        = string
+  default     = "/api/*"
+}
+
+variable "web_acl_arn" {
+  description = "WAF web ACL ARN to associate with this distribution (must be in us-east-1). Wired from modules/waf at the infra layer."
+  type        = string
 }

@@ -1,10 +1,3 @@
-# One role per service, used as BOTH the task role and the execution
-# role — not two separate roles. ECS's execution role (what the agent uses
-# to pull the image, write logs, and fetch var.secrets' values before the
-# container starts) and the task role (what the running container's own
-# AWS SDK calls use) can be the same role, since both are assumed by the
-# same ecs-tasks.amazonaws.com principal. IaC.md's Secrets & IAM section
-# already describes "one aws_iam_role per service" — this is that.
 data "aws_iam_policy_document" "assume_role" {
   statement {
     actions = ["sts:AssumeRole"]
@@ -15,18 +8,22 @@ data "aws_iam_policy_document" "assume_role" {
   }
 }
 
-resource "aws_iam_role" "this" {
-  name_prefix        = "${var.name}-"
+# --- Execution role -------------------------------------------------------
+# Used by the ECS agent (not the container) to pull the image from ECR,
+# write container logs to CloudWatch, and fetch Secrets Manager values
+# that get injected as env vars before the container starts. The running
+# container never assumes this role.
+
+resource "aws_iam_role" "execution" {
+  name_prefix        = "${var.name}-exec-"
   assume_role_policy = data.aws_iam_policy_document.assume_role.json
 }
 
 resource "aws_iam_role_policy_attachment" "execution" {
-  role       = aws_iam_role.this.name
+  role       = aws_iam_role.execution.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
-# Scoped to exactly the secret ARNs this service was handed, nothing
-# broader — least-privilege by construction, matching IaC.md.
 data "aws_iam_policy_document" "secrets" {
   count = length(var.secrets) > 0 ? 1 : 0
 
@@ -40,14 +37,24 @@ resource "aws_iam_role_policy" "secrets" {
   count = length(var.secrets) > 0 ? 1 : 0
 
   name   = "${var.name}-secrets"
-  role   = aws_iam_role.this.id
+  role   = aws_iam_role.execution.id
   policy = data.aws_iam_policy_document.secrets[0].json
+}
+
+# --- Task role -------------------------------------------------------------
+# Used by the running container's own AWS SDK calls (S3, SQS, etc.).
+# Has no ECR pull, no CloudWatch log write, no Secrets Manager access —
+# those belong to the execution role above.
+
+resource "aws_iam_role" "task" {
+  name_prefix        = "${var.name}-task-"
+  assume_role_policy = data.aws_iam_policy_document.assume_role.json
 }
 
 resource "aws_iam_role_policy" "extra" {
   count = var.task_role_policy_json != null ? 1 : 0
 
   name   = "${var.name}-extra"
-  role   = aws_iam_role.this.id
+  role   = aws_iam_role.task.id
   policy = var.task_role_policy_json
 }

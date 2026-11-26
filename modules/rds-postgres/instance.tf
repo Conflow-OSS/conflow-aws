@@ -10,9 +10,13 @@ resource "aws_db_instance" "this" {
   # OpenTofu never sees or stores it. See IaC.md's Secrets & IAM section.
   manage_master_user_password = true
 
-  allocated_storage = var.allocated_storage
-  storage_type      = "gp3"
-  storage_encrypted = true
+  allocated_storage     = var.allocated_storage
+  max_allocated_storage = var.max_allocated_storage
+  storage_type          = "gp3"
+  storage_encrypted     = true
+
+  performance_insights_enabled          = true
+  performance_insights_retention_period = 7
 
   db_subnet_group_name   = aws_db_subnet_group.this.name
   vpc_security_group_ids = [aws_security_group.this.id]

@@ -113,6 +113,11 @@ variable "rds_allocated_storage" {
   default = 20
 }
 
+variable "rds_max_allocated_storage" {
+  type    = number
+  default = 50
+}
+
 variable "rds_deletion_protection" {
   type    = bool
   default = true
@@ -128,9 +133,19 @@ variable "redis_node_type" {
   default = "cache.t4g.small"
 }
 
-variable "waf_rate_limit" {
+variable "waf_challenge_limit" {
   type    = number
-  default = 2000
+  default = 200
+}
+
+variable "waf_block_limit" {
+  type    = number
+  default = 400
+}
+
+variable "alert_email" {
+  type    = string
+  default = null
 }
 
 variable "slack_channel_id" {

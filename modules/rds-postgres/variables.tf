@@ -24,9 +24,15 @@ variable "instance_class" {
 }
 
 variable "allocated_storage" {
-  description = "gp3 storage, in GiB."
+  description = "Initial gp3 storage, in GiB."
   type        = number
   default     = 20
+}
+
+variable "max_allocated_storage" {
+  description = "Upper limit for storage autoscaling, in GiB. RDS automatically scales storage up when free space drops below 10%; it never scales back down. Once this ceiling is reached, scaling stops and the free-storage alarm fires, requiring a human to approve a higher limit. Set equal to allocated_storage to disable autoscaling."
+  type        = number
+  default     = 50
 }
 
 variable "engine_version" {

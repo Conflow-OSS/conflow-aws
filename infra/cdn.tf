@@ -1,8 +1,16 @@
-module "cdn" {
-  source = "../modules/cdn"
+module "waf" {
+  source = "../modules/waf"
   providers = {
     aws.us_east_1 = aws.us_east_1
   }
+
+  name            = var.name
+  challenge_limit = var.waf_challenge_limit
+  block_limit     = var.waf_block_limit
+}
+
+module "cdn" {
+  source = "../modules/cdn"
 
   name            = var.name
   domain_name     = var.domain_name
@@ -13,7 +21,7 @@ module "cdn" {
 
   bucket_regional_domain_name = module.cards_bucket.bucket_regional_domain_name
 
-  waf_rate_limit = var.waf_rate_limit
+  web_acl_arn = module.waf.web_acl_arn
 }
 
 # The final public record — only created once the distribution exists,
