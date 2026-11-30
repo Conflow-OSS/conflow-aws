@@ -105,12 +105,43 @@ Two origins, three cache behaviours.
 - **`allowed_methods = ["GET", "HEAD"]`** — read-only.
 - **`cache_policy_id = CachingOptimized`** — standard CloudFront
   caching. Card image keys are content-addressed and immutable.
+- **`function_association` (viewer-request)** — runs the
+  `strip-cards-prefix` CloudFront Function on every request. See
+  "URI prefix stripping" below.
 
 #### Viewer certificate
 
 - **`ssl_support_method = "sni-only"`** — free, all modern browsers.
 - **`minimum_protocol_version = "TLSv1.2_2021"`** — most restrictive
   TLS policy CloudFront offers.
+
+### `aws_cloudfront_function.strip_cards_prefix` (functions.tf)
+
+A lightweight CloudFront Function (viewer-request stage) that strips the
+`/cards` prefix from the URI before CloudFront forwards the request to
+the S3 origin.
+
+The `/cards/*` cache behaviour matches browser requests like
+`/cards/design-templates/abc.png`, but the S3 object key is just
+`design-templates/abc.png` (no `cards/` prefix). 
+
+Without this function,
+CloudFront would ask S3 for key `cards/design-templates/abc.png`, which
+does not exist, returning a 403.
+
+The alternative was prefixing every S3 key with `cards/` in the app
+code, but that couples the app's storage layout to CloudFront's URL
+routing (the CDN path pattern leaks into object keys). 
+
+The function
+keeps that mapping in the infra layer where it belongs.
+
+Runs on every request to `/cards/*` (including cache hits, since
+viewer-request fires before the cache lookup). 
+
+Each invocation is a few
+microseconds of string replacement. Cost: free tier covers 2 million
+invocations/month; beyond that, $0.10 per million.
 
 ### `aws_cloudfront_origin_access_control.cards` (origin-access-control.tf)
 
@@ -172,6 +203,14 @@ module as a plain variable. Benefits:
   respects whatever header the objects carry. Setting
   `Cache-Control: public, max-age=31536000, immutable` on uploads would
   maximize edge-cache lifetime for content-addressed images.
+- **CloudFront Function for URI rewrite** — adds a per-request cost
+  ($0.10/million after the 2M/month free tier) to keep the app's S3 key
+  structure decoupled from CloudFront's URL path pattern. 
+  
+  The
+  alternative (prefixing keys with `cards/` in app code) would be
+  zero-cost but couples the open-source codebase to this specific CDN
+  routing layout.
 - **No geo-restriction** — `restriction_type = "none"`.
 
 ## Where it breaks / how to improve

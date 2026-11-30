@@ -21,3 +21,8 @@ output "redis_primary_endpoint" {
 output "cards_bucket_name" {
   value = module.infra.cards_bucket_name
 }
+
+output "migration_config" {
+  description = "Values needed by scripts/run-migration.sh."
+  value       = module.infra.migration_config
+}

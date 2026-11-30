@@ -13,8 +13,8 @@ variable "subnet_ids" {
 }
 
 variable "allowed_security_group_ids" {
-  description = "Security groups allowed to reach the proxy on 5432 — the API's and worker's task SGs. The underlying RDS instance, in turn, only accepts connections from this proxy's own security group (see modules/rds-postgres), not from these directly."
-  type        = list(string)
+  description = "Security groups allowed to reach the proxy on 5432 — the API's and worker's task SGs. Keyed by a static name so for_each keys are known at plan time. The underlying RDS instance, in turn, only accepts connections from this proxy's own security group (see modules/rds-postgres), not from these directly."
+  type        = map(string)
 }
 
 variable "db_instance_identifier" {

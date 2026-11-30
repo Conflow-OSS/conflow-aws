@@ -126,6 +126,25 @@ set infrastructure, which is not needed for the current stage.
   inclusion, request size constraints.
 - **`override_action { none {} }`** — use each rule's own action as-is
   (mostly Block). Switch to `count {}` for dry-run testing.
+- **`SizeRestrictions_BODY` overridden to count** — the default rule
+  blocks request bodies larger than 8 KB, which rejects legitimate file
+  uploads. 
+  
+  The app's own Express body-size middleware enforces the real
+  limit.
+- **`CrossSiteScripting_BODY` conditionally overridden to count** — only
+  when `xss_body_excluded_paths` is non-empty. 
+  
+  Binary content in
+  multipart file uploads (images, PDFs) contains byte patterns that
+  trigger the XSS body rule as false positives. 
+  
+  The override switches
+  the rule to count mode (log + label, no block), and a separate
+  re-block rule (priority 5) restores blocking on all paths except the
+  excluded ones. 
+  
+  See "XSS body exclusion" below.
 
 #### Rule 4: `aws-known-bad-inputs` (priority 4)
 
@@ -144,6 +163,67 @@ set infrastructure, which is not needed for the current stage.
   console. Primary tool for debugging false positives.
 - **`metric_name`** — prefixed with `var.name` for per-environment
   uniqueness.
+
+## XSS body exclusion
+
+File upload endpoints accept multipart/form-data with binary content
+(images, PDFs). 
+
+Binary data can contain byte sequences that look like
+XSS patterns (`<script>`, `javascript:`, `onerror=`) to the
+`CrossSiteScripting_BODY` rule, causing false positives that block
+legitimate uploads.
+
+The fix uses a label-based re-block pattern instead of disabling XSS
+body scanning entirely:
+
+1. `CrossSiteScripting_BODY` is overridden to `count` mode. It still
+   inspects every request body and, on a match, attaches the label
+   `awswaf:managed:aws:core-rule-set:CrossSiteScripting_Body` to the
+   request, but it does not block.
+2. A regex pattern set (`xss-excluded-paths`) holds the URI prefixes of
+   upload endpoints (e.g. `/api/design-templates`).
+3. A custom rule (`xss-body-reblock`, priority 5) re-blocks any request
+   that carries the XSS label **unless** its URI matches the excluded
+   pattern set.
+
+The result: XSS body protection stays active on every endpoint except
+the listed upload paths. 
+
+The excluded paths rely on the app's own
+defenses (input validation, output encoding, CSP headers).
+
+This entire mechanism is conditional on `xss_body_excluded_paths` being
+non-empty. 
+
+When the list is empty, `CrossSiteScripting_BODY` runs in
+its default block mode and no extra resources are created.
+
+### Trade-offs
+
+- **Excluded paths lose WAF-level XSS body scanning** — the app's own
+  input sanitization and output encoding are the defense on those paths.
+  
+  If the app has an XSS vulnerability on an excluded endpoint, the WAF
+  will not catch it. 
+  
+  The long-term alternative is presigned URL uploads:
+  the client uploads files directly to S3 (bypassing the API and WAF
+  entirely), then sends only the S3 key back to the API as a small JSON
+  request that WAF can scan without false positives.
+- **Label accuracy** — the label key
+  (`awswaf:managed:aws:core-rule-set:CrossSiteScripting_Body`) is based
+  on AWS's documented label format. 
+  
+  If AWS changes the label in a
+  managed rule group update, the re-block rule would stop matching and
+  XSS body scanning would become count-only everywhere. 
+  
+  Sampled requests
+  would reveal the mismatch.
+- **Regex pattern set** — adds one extra resource. The patterns are
+  prefix-based (`^/api/design-templates`), so `/api/design-templates`
+  and `/api/design-templates/123` are both excluded.
 
 ## Metrics and tuning
 
@@ -182,11 +262,21 @@ logs, they give a complete picture of traffic patterns.
 - **`web_acl_arn`** — consumed by the CloudFront distribution's
   `web_acl_id`.
 
+### Conditional resources (created when `xss_body_excluded_paths` is non-empty)
+
+- **`aws_wafv2_regex_pattern_set.xss_excluded_paths`** — holds the URI
+  prefixes that bypass XSS body scanning.
+- **`xss-body-reblock` rule (priority 5)** — re-blocks XSS-labeled
+  requests whose URI does not match the excluded pattern set.
+
 ## Variables
 
 - **`name`** — ACL name and CloudWatch metric prefix.
 - **`challenge_limit`** — default 200 req/60s. The soft tier.
 - **`block_limit`** — default 400 req/60s. The hard tier.
+- **`xss_body_excluded_paths`** — default `[]`. URI prefixes where
+  `CrossSiteScripting_BODY` is relaxed to count-only (for file upload
+  endpoints). See "XSS body exclusion" above.
 
 ## Trade-offs accepted
 

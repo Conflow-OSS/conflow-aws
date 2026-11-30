@@ -54,6 +54,14 @@ resource "aws_ecs_service" "this" {
             port     = var.container_port
             dns_name = coalesce(service.value.discovery_name, var.name)
           }
+
+          dynamic "timeout" {
+            for_each = (service.value.idle_timeout_seconds != null || service.value.per_request_timeout_seconds != null) ? [1] : []
+            content {
+              idle_timeout_seconds        = service.value.idle_timeout_seconds
+              per_request_timeout_seconds = service.value.per_request_timeout_seconds
+            }
+          }
         }
       }
     }

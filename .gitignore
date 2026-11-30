@@ -6,6 +6,8 @@
 crash.log
 crash.*.log
 
+/unused
+
 # Never commit real values — these are supplied locally per the
 # write-only secrets flow in IaC.md / prerequisites.md.
 secrets.auto.tfvars

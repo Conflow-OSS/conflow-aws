@@ -26,7 +26,9 @@ module "ecs_service_bff" {
     namespace_arn = aws_service_discovery_http_namespace.this.arn
   }
 
-  ingress_security_group_ids = [module.alb.security_group_id]
+  ingress_security_group_ids = {
+    alb = module.alb.security_group_id
+  }
 
   autoscaling_metrics = [
     { type = "cpu", target_value = 60 },
@@ -48,5 +50,5 @@ module "ecs_service_bff" {
     BACKEND_URL = "http://${module.ecs_service_api.service_name}:${var.api_container_port}"
   }
 
-  task_role_policy_json = data.aws_iam_policy_document.ecr_pull_through_cache.json
+  execution_role_policy_json = data.aws_iam_policy_document.ecr_pull_through_cache.json
 }

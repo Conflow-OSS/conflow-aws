@@ -24,11 +24,3 @@ variable "alert_email" {
   default     = null
 }
 
-variable "slack_channel_id" {
-  type = string
-}
-
-variable "slack_team_id" {
-  description = "Slack workspace ID authorized with AWS Chatbot."
-  type        = string
-}

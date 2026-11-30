@@ -79,5 +79,7 @@ module "ecs_service_worker" {
     S3_PUBLIC_READ      = "false"
   })
 
-  task_role_policy_json = data.aws_iam_policy_document.worker_task_role.json
+  has_task_role_policy        = true
+  task_role_policy_json      = data.aws_iam_policy_document.worker_task_role.json
+  execution_role_policy_json = data.aws_iam_policy_document.ecr_pull_through_cache.json
 }

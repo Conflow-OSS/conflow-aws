@@ -17,11 +17,15 @@ module "ecs_service_api" {
 
   # Server (not client-only): exposed to the BFF under its own name.
   service_connect = {
-    namespace_arn = aws_service_discovery_http_namespace.this.arn
-    port_name     = "api"
+    namespace_arn               = aws_service_discovery_http_namespace.this.arn
+    port_name                   = "api"
+    idle_timeout_seconds        = 30
+    per_request_timeout_seconds = 30
   }
 
-  ingress_security_group_ids = [module.ecs_service_bff.security_group_id]
+  ingress_security_group_ids = {
+    bff = module.ecs_service_bff.security_group_id
+  }
 
   autoscaling_metrics = [
     { type = "cpu", target_value = 60 },
@@ -90,5 +94,7 @@ module "ecs_service_api" {
     S3_PUBLIC_READ      = "false" # the bucket is private behind CloudFront OAC — a public policy attempt would just fail
   })
 
-  task_role_policy_json = data.aws_iam_policy_document.api_task_role.json
+  has_task_role_policy        = true
+  task_role_policy_json      = data.aws_iam_policy_document.api_task_role.json
+  execution_role_policy_json = data.aws_iam_policy_document.ecr_pull_through_cache.json
 }

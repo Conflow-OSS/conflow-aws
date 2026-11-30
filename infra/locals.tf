@@ -33,15 +33,15 @@ locals {
   entrypoint_prelude = join(" && ", [
     "printf '%s' \"$VERTEX_SERVICE_ACCOUNT_KEY\" > /tmp/vertex-key.json",
     "export GOOGLE_APPLICATION_CREDENTIALS=/tmp/vertex-key.json",
-    "export DATABASE_URL=\"postgres://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME\"",
+    "export DATABASE_URL=\"postgres://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME?sslmode=require\"",
     # rediss:// (not redis://) — ElastiCache's transit encryption is on;
     # ioredis enables TLS automatically from this scheme alone.
     "export REDIS_URL=\"rediss://:$REDIS_AUTH_TOKEN@$REDIS_HOST:$REDIS_PORT\"",
   ])
 
-  api_command = ["sh", "-c", "${local.entrypoint_prelude} && exec node dist/api/server.js"]
+  api_command = ["sh", "-c", "set -euo pipefail; ${local.entrypoint_prelude} && exec node dist/api/server.js"]
   # index-sqs.js, not index.js — this deployment commits to the SQS +
   # Valkey pub/sub backend only (JOB_BACKEND=sqs, set on the services
   # below), not both queue backends side by side. See aws-architecture.md.
-  worker_command = ["sh", "-c", "${local.entrypoint_prelude} && exec node dist/worker/index-sqs.js"]
+  worker_command = ["sh", "-c", "set -euo pipefail; ${local.entrypoint_prelude} && exec node dist/worker/index-sqs.js"]
 }

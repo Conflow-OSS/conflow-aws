@@ -82,6 +82,23 @@ resource "aws_wafv2_web_acl" "this" {
       managed_rule_group_statement {
         name        = "AWSManagedRulesCommonRuleSet"
         vendor_name = "AWS"
+
+        rule_action_override {
+          name = "SizeRestrictions_BODY"
+          action_to_use {
+            count {}
+          }
+        }
+
+        dynamic "rule_action_override" {
+          for_each = length(var.xss_body_excluded_paths) > 0 ? [1] : []
+          content {
+            name = "CrossSiteScripting_BODY"
+            action_to_use {
+              count {}
+            }
+          }
+        }
       }
     }
 
@@ -114,9 +131,71 @@ resource "aws_wafv2_web_acl" "this" {
     }
   }
 
+  # --- XSS body re-block: restores CrossSiteScripting_BODY protection on
+  # all paths except the excluded upload endpoints.
+  dynamic "rule" {
+    for_each = length(var.xss_body_excluded_paths) > 0 ? [1] : []
+    content {
+      name     = "xss-body-reblock"
+      priority = 5
+
+      action {
+        block {}
+      }
+
+      statement {
+        and_statement {
+          statement {
+            label_match_statement {
+              scope = "LABEL"
+              key   = "awswaf:managed:aws:core-rule-set:CrossSiteScripting_Body"
+            }
+          }
+          statement {
+            not_statement {
+              statement {
+                regex_pattern_set_reference_statement {
+                  arn = aws_wafv2_regex_pattern_set.xss_excluded_paths[0].arn
+                  field_to_match {
+                    uri_path {}
+                  }
+                  text_transformation {
+                    priority = 0
+                    type     = "NONE"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      visibility_config {
+        cloudwatch_metrics_enabled = true
+        metric_name                = "${var.name}-xss-body-reblock"
+        sampled_requests_enabled   = true
+      }
+    }
+  }
+
   visibility_config {
     cloudwatch_metrics_enabled = true
     metric_name                = var.name
     sampled_requests_enabled   = true
+  }
+}
+
+resource "aws_wafv2_regex_pattern_set" "xss_excluded_paths" {
+  count    = length(var.xss_body_excluded_paths) > 0 ? 1 : 0
+  provider = aws.us_east_1
+
+  name  = "${var.name}-xss-excluded-paths"
+  scope = "CLOUDFRONT"
+
+  dynamic "regular_expression" {
+    for_each = var.xss_body_excluded_paths
+    content {
+      regex_string = "^${regular_expression.value}"
+    }
   }
 }

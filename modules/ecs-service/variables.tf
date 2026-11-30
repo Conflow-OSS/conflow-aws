@@ -146,15 +146,17 @@ variable "service_connect" {
     namespace_arn  = string
     port_name      = optional(string)
     discovery_name = optional(string)
+    idle_timeout_seconds        = optional(number)
+    per_request_timeout_seconds = optional(number)
   })
   default  = null
   nullable = true
 }
 
 variable "ingress_security_group_ids" {
-  description = "Security groups allowed to reach this service's container_port. Empty for the worker — it only ever initiates connections, nothing reaches it."
-  type        = list(string)
-  default     = []
+  description = "Security groups allowed to reach this service's container_port. Empty for the worker — it only ever initiates connections, nothing reaches it. Keyed by a static name (e.g. \"bff\", \"alb\") so for_each keys are known at plan time even when the SG IDs themselves are not."
+  type        = map(string)
+  default     = {}
 }
 
 variable "secrets" {
@@ -169,8 +171,21 @@ variable "environment" {
   default     = {}
 }
 
+variable "has_task_role_policy" {
+  description = "Whether task_role_policy_json will be set. Decouples the create-or-not decision from the policy JSON itself, which may be computed from apply-time ARNs (SQS, S3) that OpenTofu cannot evaluate at plan time."
+  type        = bool
+  default     = false
+}
+
 variable "task_role_policy_json" {
-  description = "Extra IAM policy JSON granted to this service's role (e.g. S3 access for the API/worker) — merged alongside the auto-generated Secrets Manager read policy built from var.secrets. See IaC.md's note on using one combined role per service for both task and execution duties."
+  description = "Extra IAM policy JSON granted to this service's task role (e.g. S3, SQS access for the running container's own AWS SDK calls)."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "execution_role_policy_json" {
+  description = "Extra IAM policy JSON granted to this service's execution role (used by the ECS agent, not the container). Needed for permissions beyond AmazonECSTaskExecutionRolePolicy, e.g. ecr:CreateRepository and ecr:BatchImportUpstreamImage for pull-through cache."
   type        = string
   default     = null
   nullable    = true

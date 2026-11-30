@@ -28,8 +28,11 @@ data "aws_iam_policy_document" "secrets" {
   count = length(var.secrets) > 0 ? 1 : 0
 
   statement {
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = distinct(values(var.secrets))
+    actions = ["secretsmanager:GetSecretValue"]
+    resources = distinct([
+      for ref in values(var.secrets) :
+      join(":", slice(split(":", ref), 0, 7))
+    ])
   }
 }
 
@@ -39,6 +42,14 @@ resource "aws_iam_role_policy" "secrets" {
   name   = "${var.name}-secrets"
   role   = aws_iam_role.execution.id
   policy = data.aws_iam_policy_document.secrets[0].json
+}
+
+resource "aws_iam_role_policy" "execution_extra" {
+  count = var.execution_role_policy_json != null ? 1 : 0
+
+  name   = "${var.name}-execution-extra"
+  role   = aws_iam_role.execution.id
+  policy = var.execution_role_policy_json
 }
 
 # --- Task role -------------------------------------------------------------
@@ -52,7 +63,7 @@ resource "aws_iam_role" "task" {
 }
 
 resource "aws_iam_role_policy" "extra" {
-  count = var.task_role_policy_json != null ? 1 : 0
+  count = var.has_task_role_policy ? 1 : 0
 
   name   = "${var.name}-extra"
   role   = aws_iam_role.task.id

@@ -7,6 +7,8 @@ module "waf" {
   name            = var.name
   challenge_limit = var.waf_challenge_limit
   block_limit     = var.waf_block_limit
+
+  xss_body_excluded_paths = ["/api/design-templates"]
 }
 
 module "cdn" {

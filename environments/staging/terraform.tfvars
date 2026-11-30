@@ -6,14 +6,6 @@ name     = "conflow-staging"
 vpc_cidr = "10.0.0.0/16"
 
 domain_name        = "staging.conflow.onukwilip.me" # REPLACE with the real staging subdomain
-cloudflare_zone_id = "REPLACE_WITH_CLOUDFLARE_ZONE_ID"
-
-# Pulled through ECR's pull-through cache (infra/ecr.tf), not directly from
-# GHCR — REPLACE <ACCOUNT_ID> with the real account id and the tag with
-# whatever's actually being deployed. Format:
-# <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/ghcr/<upstream GHCR path>
-server_image    = "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/ghcr/conflow-oss/conflow/server:1"
-webserver_image = "<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/ghcr/conflow-oss/conflow/webserver:1"
 
 bff_min_count = 1
 bff_max_count = 2
@@ -30,14 +22,22 @@ worker_max_count = 2
 rds_deletion_protection = false
 rds_skip_final_snapshot = true
 
-slack_channel_id = "REPLACE_WITH_SLACK_CHANNEL_ID"
-slack_team_id    = "REPLACE_WITH_SLACK_WORKSPACE_ID"
+slack_channel_id = "C0CMFGM7D3P"
+slack_team_id    = "T0B00BLU65P"
 
 # Non-secret app config — see packages/server/.env.example for the full
 # list this can carry (MODEL_CHANNEL, VERTEX_PROJECT, VERTEX_LOCATION,
 # EMBED_MODEL, DEDUP_*, LLM_*, WORKER_CONCURRENCY, and so on).
 app_environment = {
-  MODEL_CHANNEL   = "vertex"
-  VERTEX_PROJECT  = "REPLACE_WITH_GCP_PROJECT_ID"
-  VERTEX_LOCATION = "global"
+  MODEL_CHANNEL    = "vertex"
+  MODEL_ID         = "zai-org/glm-5.2-maas"
+  VERTEX_PROJECT   = "automation-projects-506112"
+  VERTEX_LOCATION  = "global"
+  LLM_TIMEOUT_MS   = "1200000"
+  LLM_MAX_TOKENS   = "64000"
+  REASONING_EFFORT = "high"
+
+  WORKER_CONCURRENCY = "5"
+  CARD_BATCH_LIMIT   = "10"
+  CARD_IMAGE_FORMAT  = "png"
 }

@@ -7,7 +7,9 @@ module "rds_postgres" {
 
   # Only the proxy talks to the instance directly — the API and worker
   # connect through it. See modules/rds-proxy's security group.
-  allowed_security_group_ids = [module.rds_proxy.security_group_id]
+  allowed_security_group_ids = {
+    proxy = module.rds_proxy.security_group_id
+  }
 
   instance_class        = var.rds_instance_class
   allocated_storage     = var.rds_allocated_storage
@@ -80,9 +82,7 @@ module "rds_alerting" {
     },
   ]
 
-  alert_email      = var.alert_email
-  slack_channel_id = var.slack_channel_id
-  slack_team_id    = var.slack_team_id
+  alert_email = var.alert_email
 }
 
 module "rds_proxy" {
@@ -92,10 +92,11 @@ module "rds_proxy" {
   vpc_id     = module.network.vpc_id
   subnet_ids = module.network.private_subnet_ids
 
-  allowed_security_group_ids = [
-    module.ecs_service_api.security_group_id,
-    module.ecs_service_worker.security_group_id,
-  ]
+  allowed_security_group_ids = {
+    api     = module.ecs_service_api.security_group_id
+    worker  = module.ecs_service_worker.security_group_id
+    migrate = aws_security_group.migration.id
+  }
 
   db_instance_identifier = module.rds_postgres.identifier
   master_user_secret_arn = module.rds_postgres.master_user_secret_arn

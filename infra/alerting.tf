@@ -1,41 +1,3 @@
-module "alerting" {
-  source = "../modules/alerting"
-
-  name = "${var.name}-redis-health"
-
-  alarms = [
-    {
-      name              = "${var.name}-redis-cpu"
-      alarm_description = "ElastiCache (Valkey) engine CPU is high. Action: check for hot keys or excessive pub/sub fan-out; if sustained, scale up the node type (redis_node_type in tfvars)."
-      namespace         = "AWS/ElastiCache"
-      metric_name       = "EngineCPUUtilization"
-      # AWS's standard node-naming convention for a replication group's
-      # sole node, given num_cache_clusters = 1 — revisit this dimension
-      # if that ever changes.
-      dimensions          = { CacheClusterId = "${var.name}-001" }
-      threshold           = 75
-      comparison_operator = "GreaterThanThreshold"
-    },
-    {
-      name              = "${var.name}-redis-memory"
-      alarm_description = "ElastiCache (Valkey) memory usage is high. Action: check for key accumulation; if sustained, scale up the node type (redis_node_type in tfvars). The maxmemory-policy is noeviction, so once memory is full, writes will be rejected."
-      namespace         = "AWS/ElastiCache"
-      metric_name       = "DatabaseMemoryUsagePercentage"
-      dimensions          = { CacheClusterId = "${var.name}-001" }
-      threshold           = 80
-      comparison_operator = "GreaterThanThreshold"
-    },
-  ]
-
-  alert_email      = var.alert_email
-  slack_channel_id = var.slack_channel_id
-  slack_team_id    = var.slack_team_id
-}
-
-# A DLQ arrival means a job failed every one of its max_receive_count
-# deliveries — worth a human looking at it for a deliberate redrive, not an
-# automatic retry. Any value above 0 is worth paging on; there's no "a few
-# are fine" threshold for a dead-letter queue.
 module "queue_alerting" {
   source = "../modules/alerting"
 
@@ -54,7 +16,5 @@ module "queue_alerting" {
     },
   ]
 
-  alert_email      = var.alert_email
-  slack_channel_id = var.slack_channel_id
-  slack_team_id    = var.slack_team_id
+  alert_email = var.alert_email
 }

@@ -12,8 +12,8 @@ variable "subnet_ids" {
 }
 
 variable "allowed_security_group_ids" {
-  description = "Security groups allowed to reach Redis/Valkey on 6379 (the API's and worker's task SGs)."
-  type        = list(string)
+  description = "Security groups allowed to reach Redis/Valkey on 6379 (the API's and worker's task SGs). Keyed by a static name so for_each keys are known at plan time."
+  type        = map(string)
 }
 
 variable "node_type" {
